@@ -281,8 +281,9 @@ confirms that the generated Rust in `.leanfran/cache/` and `lean/` matches the s
 the tests.
 
 The `audit/` Lake package runs [leanassay](https://github.com/conao3/lean-leanassay)
-on all seven generated functions called by Rust; `make check` fails on theorem
-coverage gaps, unrefuted mutations that change the output, and vacuous hypotheses.
+on all seven generated functions called by Rust. Run `nix develop --command make audit`
+after changing a generated function or a theorem: it fails on theorem coverage
+gaps, unrefuted mutations that change the output, and vacuous hypotheses.
 
 ## License
 

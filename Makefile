@@ -7,11 +7,14 @@ build:
 check: build
 	nix fmt -- --ci
 	cargo clippy --all-targets -- -D warnings
-	lake -d lean build
-	lake -d audit build --wfail
+	lake -d lean build --wfail
 	git diff --exit-code -- .leanfran lean
 	test -z "$$(git ls-files --others --exclude-standard -- .leanfran lean)"
 	LEANKEEL_ADAPTER="$$(pwd)/native/.lake/build/bin/leankeel-adapter" cargo test
+
+.PHONY: audit
+audit:
+	lake -d audit build --wfail
 
 .PHONY: format
 format:

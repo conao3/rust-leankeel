@@ -61,7 +61,8 @@ manifest. It audits all seven generated functions called by Rust: `pieces`,
 `chosen`, `shift`, `accept`, `level`, `fixable` and `exitCode`. Each function has
 an `#assay` command in `audit/Audit/`, grouped by its source block. Add a useful
 theorem and an audit command with each generated function used by Rust.
-`lake -d audit build --wfail` rejects missing theorems, functions whose mutants
+`make audit` (`lake -d audit build --wfail`) runs on the developer's machine after a change to a
+generated function or a theorem. It rejects missing theorems, functions whose mutants
 are all unrefuted, holes, and hypotheses without a satisfying sampled input.
 The audit mutates the named function's body; helper properties are listed above
 with their own scope. Equivalent results mean equal outputs on sampled inputs.
@@ -98,10 +99,11 @@ fails when they differ from what the build generates.
 
 ## Verification
 
-- `nix develop --command make check`: adapter build, `nix fmt -- --ci`, Clippy, `lake -d lean build`
-  for the theorems, `lake -d audit build --wfail` for their mutation audit,
+- `nix develop --command make check`: adapter build, `nix fmt -- --ci`, Clippy, `lake -d lean build --wfail`
+  for the theorems,
   the generated-code check, unit tests and the CLI tests in `tests/cli.rs`
   (which run the adapter, including the Lake projects under `tests/fixtures/`: package options and
   imports in `project`, a linter defined by the project and module-system files in `extension`).
+- `nix develop --command make audit`: the mutation audit of the theorems.
 - `nix build`: the package with the adapter; its check phase runs the same tests.
 - `result/bin/leankeel source check-source --file <file>` exercises the installed binary.
