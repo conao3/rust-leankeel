@@ -53,6 +53,10 @@ example (xs : List Nat) : xs ++ [] = xs := by
 
 You can find the sample in `tests/fixtures/Sample.lean`. Leankeel targets Lean 4.35.0.
 
+The name pairs `Lean` with `keel`, a 4-letter sailing-ship term, matching the naming pattern of
+its sibling Rust tools for Lean 4 ([Leansail](https://github.com/conao3/rust-leansail) and
+[Leanwake](https://github.com/conao3/rust-leanwake)).
+
 ## Run
 
 ```console
