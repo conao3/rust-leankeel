@@ -326,6 +326,50 @@ struct Raw {
     error: Option<String>,
 }
 
+struct LineIndex<'a> {
+    source: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> LineIndex<'a> {
+    fn new(source: &'a str) -> Self {
+        let mut starts = vec![0];
+        for (index, byte) in source.bytes().enumerate() {
+            if byte == b'\n' {
+                starts.push(index + 1);
+            }
+        }
+        Self { source, starts }
+    }
+
+    fn resolve(&self, position: Position) -> Position {
+        let line = position.line.saturating_sub(1);
+        let Some(&start) = self.starts.get(line) else {
+            return Position {
+                offset: self.source.len(),
+                ..position
+            };
+        };
+        let end = match self.starts.get(line + 1) {
+            Some(&next) => {
+                let before_lf = next - 1;
+                if before_lf > start && self.source.as_bytes()[before_lf - 1] == b'\r' {
+                    before_lf - 1
+                } else {
+                    before_lf
+                }
+            }
+            None => self.source.len(),
+        };
+        let text = &self.source[start..end];
+        let offset = text
+            .char_indices()
+            .nth(position.column)
+            .map_or(end, |(i, _)| start + i);
+        Position { offset, ..position }
+    }
+}
+
 pub struct Session {
     adapter: adapter::Adapter,
     file_name: String,
@@ -351,6 +395,7 @@ impl Session {
         if let Some(error) = raw.error {
             return Err(Failure::Input(error));
         }
+        let lines = LineIndex::new(source);
         let mut diagnostics: Vec<Diagnostic> = raw
             .messages
             .into_iter()
@@ -367,8 +412,8 @@ impl Session {
                     rule,
                     severity: message.severity,
                     range: Range {
-                        start: message.start,
-                        end: message.end,
+                        start: lines.resolve(message.start),
+                        end: lines.resolve(message.end),
                     },
                     message: message.message,
                     text: message.text,
@@ -378,8 +423,8 @@ impl Session {
                         .map(|fix| Fix {
                             title: fix.title,
                             range: Range {
-                                start: fix.start,
-                                end: fix.end,
+                                start: lines.resolve(fix.start),
+                                end: lines.resolve(fix.end),
                             },
                             new_text: fix.new_text,
                         })

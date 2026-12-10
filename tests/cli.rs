@@ -619,3 +619,23 @@ fn files_of_the_module_system_are_checked_and_fixed() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn crlf_source_is_fixed_at_the_right_offsets() {
+    let source = "def a : Nat := 1\r\ndef f (x y : Nat) : Nat := x\r\n";
+    let report = check(source);
+    let offset = source.find('y').unwrap();
+    assert_eq!(report["Diagnostics"][0]["Range"]["Start"]["Offset"], offset);
+    assert_eq!(
+        report["Diagnostics"][0]["Fixes"][0]["Range"]["Start"]["Offset"],
+        offset
+    );
+    let fixed = fix(source, &[]);
+    assert_eq!(
+        fixed["Source"],
+        "def a : Nat := 1\r\ndef f (x _y : Nat) : Nat := x\r\n"
+    );
+    assert_eq!(fixed["Applied"].as_array().unwrap().len(), 1);
+    assert_eq!(fixed["Applied"][0]["Range"]["Start"]["Offset"], offset);
+    assert_eq!(fixed["Diagnostics"], serde_json::json!([]));
+}
