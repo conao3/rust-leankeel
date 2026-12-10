@@ -619,3 +619,47 @@ fn files_of_the_module_system_are_checked_and_fixed() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn crlf_source_is_fixed_at_the_right_offsets() {
+    let source = "def a : Nat := 1\r\ndef f (x y : Nat) : Nat := x\r\n";
+    let report = check(source);
+    let offset = source.find('y').unwrap();
+    assert_eq!(report["Diagnostics"][0]["Range"]["Start"]["Offset"], offset);
+    assert_eq!(
+        report["Diagnostics"][0]["Fixes"][0]["Range"]["Start"]["Offset"],
+        offset
+    );
+    let fixed = fix(source, &[]);
+    assert_eq!(
+        fixed["Source"],
+        "def a : Nat := 1\r\ndef f (x _y : Nat) : Nat := x\r\n"
+    );
+    assert_eq!(fixed["Applied"].as_array().unwrap().len(), 1);
+    assert_eq!(fixed["Applied"][0]["Range"]["Start"]["Offset"], offset);
+    assert_eq!(fixed["Diagnostics"], serde_json::json!([]));
+}
+
+#[test]
+fn paths_report_an_internal_failure_with_255() {
+    let output = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+        .args([
+            "source",
+            "check-source",
+            "--paths",
+            "tests/fixtures/Sample.lean",
+        ])
+        .env("HOME", std::env::temp_dir())
+        .env("LEANKEEL_ADAPTER", "/nonexistent/leankeel-adapter")
+        .output()
+        .unwrap();
+    let run = Run {
+        code: output.status.code().unwrap(),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    };
+    assert_eq!(run.code, 255, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    assert_eq!(report["Files"][0]["Path"], "tests/fixtures/Sample.lean");
+    assert!(report["Files"][0]["Error"].is_string());
+}

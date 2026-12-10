@@ -305,16 +305,14 @@ fn diagnostic_lines(report: &Report) -> Vec<String> {
         .collect()
 }
 
-fn print_reports(output: Output, fix: bool, reports: &[Report], errors: &[(PathBuf, String)]) {
+fn print_reports(output: Output, fix: bool, reports: &[Report], errors: &[(PathBuf, Failure)]) {
     match output {
         Output::Json => {
             let mut files: Vec<Value> =
                 reports.iter().map(|r| report_json(r, fix, false)).collect();
-            files.extend(
-                errors.iter().map(
-                    |(path, error)| json!({"Path": path.display().to_string(), "Error": error}),
-                ),
-            );
+            files.extend(errors.iter().map(|(path, error)| {
+                json!({"Path": path.display().to_string(), "Error": error.message()})
+            }));
             println!(
                 "{}",
                 json!({"Files": files, "Summary": summary(reports.iter())})
@@ -346,7 +344,7 @@ fn print_reports(output: Output, fix: bool, reports: &[Report], errors: &[(PathB
         }
     }
     for (path, error) in errors {
-        eprintln!("{}: {error}", path.display());
+        eprintln!("{}: {}", path.display(), error.message());
     }
 }
 
@@ -469,10 +467,16 @@ fn run(cli: Cli) -> Result<i32, Failure> {
         for path in lean_files(paths)? {
             match process_file(&opts, fix, &path) {
                 Ok(report) => reports.push(report),
-                Err(failure) => errors.push((path, failure.message().to_owned())),
+                Err(failure) => errors.push((path, failure)),
             }
         }
         print_reports(cli.output, fix, &reports, &errors);
+        if errors
+            .iter()
+            .any(|(_, failure)| matches!(failure, Failure::Internal(_)))
+        {
+            return Ok(255);
+        }
         let denied = reports
             .iter()
             .any(|r| leankeel::exit_code(&r.diagnostics) != 0);
