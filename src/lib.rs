@@ -531,8 +531,16 @@ const REJECTION: &str =
     "the file gains a diagnostic or keeps as many as before when this fix is applied";
 
 pub fn fix(session: &Session, source: &str, policy: &Policy) -> Result<Fixed, Failure> {
+    fix_with(|text| session.analyze(text, policy), source, policy)
+}
+
+fn fix_with(
+    analyze: impl Fn(&str) -> Result<Vec<Diagnostic>, Failure>,
+    source: &str,
+    policy: &Policy,
+) -> Result<Fixed, Failure> {
     let mut current = source.to_owned();
-    let mut diagnostics = session.analyze(&current, policy)?;
+    let mut diagnostics = analyze(&current)?;
     let mut applied: Vec<Change> = Vec::new();
     let mut rejected: Vec<Change> = Vec::new();
     loop {
@@ -542,8 +550,11 @@ pub fn fix(session: &Session, source: &str, policy: &Policy) -> Result<Fixed, Fa
         }
         let edits: Vec<Edit> = pending.iter().map(Change::edit).collect();
         let (next, chosen) = apply(&current, &edits)?;
+        if chosen.is_empty() {
+            break;
+        }
         let chosen: Vec<&Change> = chosen.into_iter().map(|i| &pending[i]).collect();
-        let after = session.analyze(&next, policy)?;
+        let after = analyze(&next)?;
         if accepted(&diagnostics, &after) {
             trace(|| format!("accepted {} fixes together", chosen.len()));
             follow(&mut rejected, &chosen, &next);
@@ -553,17 +564,15 @@ pub fn fix(session: &Session, source: &str, policy: &Policy) -> Result<Fixed, Fa
             continue;
         }
         trace(|| format!("{} fixes fail together; trying each", chosen.len()));
-        let mut progressed = false;
         for change in chosen {
             let (next, _) = apply(&current, &[change.edit()])?;
-            let after = session.analyze(&next, policy)?;
+            let after = analyze(&next)?;
             if accepted(&diagnostics, &after) {
                 trace(|| format!("accepted {}", change.title));
                 follow(&mut rejected, &[change], &next);
                 applied.push(change.clone());
                 current = next;
                 diagnostics = after;
-                progressed = true;
                 break;
             }
             trace(|| format!("rejected {}", change.title));
@@ -571,9 +580,6 @@ pub fn fix(session: &Session, source: &str, policy: &Policy) -> Result<Fixed, Fa
                 reason: Some(REJECTION.into()),
                 ..change.clone()
             });
-        }
-        if !progressed {
-            break;
         }
     }
     Ok(Fixed {
@@ -716,5 +722,63 @@ mod tests {
             Level::Allow
         );
         assert_eq!(policy.level("some.linter", Severity::Warning), Level::Warn);
+    }
+
+    #[test]
+    fn an_overlapping_fix_is_tried_after_the_first_is_rejected() {
+        let range = |start, stop| Range {
+            start: Position {
+                line: 1,
+                column: start,
+                offset: start,
+            },
+            end: Position {
+                line: 1,
+                column: stop,
+                offset: stop,
+            },
+        };
+        let warning = |text: &str, title: &str, start, stop, new_text: &str| Diagnostic {
+            rule: "linter.unusedSimpArgs".into(),
+            level: Level::Warn,
+            severity: Severity::Warning,
+            range: range(start, stop),
+            message: text.into(),
+            text: text.into(),
+            fixes: vec![Fix {
+                title: title.into(),
+                range: range(start, stop),
+                new_text: new_text.into(),
+            }],
+        };
+        let error = || Diagnostic {
+            rule: "lean.error".into(),
+            level: Level::Deny,
+            severity: Severity::Error,
+            range: range(0, 0),
+            message: "broken".into(),
+            text: "broken".into(),
+            fixes: Vec::new(),
+        };
+        let first = warning("first warning", "first", 0, 4, "bad");
+        let second = warning("second warning", "second", 2, 5, "ok");
+        let policy = Policy::new(Vec::new(), None);
+        let fixed = fix_with(
+            |text| {
+                Ok(match text {
+                    "aa bb" => vec![first.clone(), second.clone()],
+                    "aaok" => vec![first.clone()],
+                    _ => vec![error()],
+                })
+            },
+            "aa bb",
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(fixed.source, "aaok");
+        assert_eq!(fixed.applied.len(), 1);
+        assert_eq!(fixed.applied[0].title, "second");
+        assert_eq!(fixed.rejected.len(), 1);
+        assert_eq!(fixed.rejected[0].title, "first");
     }
 }
