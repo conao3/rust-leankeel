@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -49,7 +49,12 @@ enum Source {
     /// Report the diagnostics of the input (exit 254 when one is denied).
     CheckSource(Options),
     /// Apply the fixes of the selected rules and keep each change that verifies.
-    FixSource(Options),
+    FixSource {
+        #[command(flatten)]
+        options: Options,
+        #[command(flatten)]
+        fix: FixOptions,
+    },
 }
 
 #[derive(Subcommand)]
@@ -76,8 +81,21 @@ struct Input {
 struct Options {
     #[command(flatten)]
     input: Input,
+    /// Lake project to load imports from (default: found upward from the input).
+    #[arg(long)]
+    project_dir: Option<PathBuf>,
+    /// Configuration file (default: leankeel.toml found upward from the input).
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+struct FixOptions {
+    /// Exit 254 if a verified fix would change the input, without writing it.
+    #[arg(long)]
+    check: bool,
     /// Write fixed text back to --file or --paths.
-    #[arg(long, overrides_with = "no_write")]
+    #[arg(long, overrides_with = "no_write", conflicts_with = "check")]
     write: bool,
     #[arg(long, overrides_with = "write")]
     no_write: bool,
@@ -85,12 +103,6 @@ struct Options {
     /// rules that `rule list-rules` marks `default`).
     #[arg(long, num_args = 1..)]
     rules: Option<Vec<String>>,
-    /// Lake project to load imports from (default: found upward from the input).
-    #[arg(long)]
-    project_dir: Option<PathBuf>,
-    /// Configuration file (default: leankeel.toml found upward from the input).
-    #[arg(long)]
-    config: Option<PathBuf>,
 }
 
 #[derive(Default, Deserialize)]
@@ -117,6 +129,20 @@ struct Report {
     applied: Vec<Change>,
     rejected: Vec<Change>,
     diagnostics: Vec<Diagnostic>,
+}
+
+impl Report {
+    fn changed(&self) -> bool {
+        self.source != self.original
+    }
+
+    fn exit_code(&self, check: bool) -> i32 {
+        if check && self.changed() {
+            254
+        } else {
+            leankeel::exit_code(&self.diagnostics)
+        }
+    }
 }
 
 fn find_upward(start: &Path, names: &[&str]) -> Option<PathBuf> {
@@ -162,7 +188,7 @@ fn lean_options(config: &Config) -> Result<serde_json::Map<String, Value>, Failu
 
 fn process(
     opts: &Options,
-    fix: bool,
+    fix: Option<&FixOptions>,
     source: String,
     path: Option<&Path>,
 ) -> Result<Report, Failure> {
@@ -176,10 +202,10 @@ fn process(
         .clone()
         .or_else(|| find_upward(start, &["lakefile.toml", "lakefile.lean"]));
     let session = Session::new(path, project, lean_options(&config)?)?;
-    let fix_rules = opts.rules.clone().or(config.fix.rules);
+    let fix_rules = fix.and_then(|fix| fix.rules.clone()).or(config.fix.rules);
     let policy = Policy::new(config.rules.into_iter().collect(), fix_rules);
     let path = path.map(Path::to_owned);
-    if fix {
+    if fix.is_some() {
         let fixed = leankeel::fix(&session, &source, &policy)?;
         return Ok(Report {
             path,
@@ -200,45 +226,72 @@ fn process(
     })
 }
 
-fn process_file(opts: &Options, fix: bool, path: &Path) -> Result<Report, Failure> {
+fn process_file(opts: &Options, fix: Option<&FixOptions>, path: &Path) -> Result<Report, Failure> {
     let source = std::fs::read_to_string(path)
         .map_err(|e| Failure::Input(format!("{}: {e}", path.display())))?;
     let report = process(opts, fix, source, Some(path))?;
-    if opts.write && report.source != report.original {
+    if fix.is_some_and(|fix| fix.write) && report.changed() {
         std::fs::write(path, &report.source)
             .map_err(|e| Failure::Input(format!("{}: {e}", path.display())))?;
     }
     Ok(report)
 }
 
-fn lean_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Failure> {
-    fn walk(path: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+type PathResult<T> = (PathBuf, Result<T, Failure>);
+
+fn lean_files(paths: &[PathBuf]) -> Vec<PathResult<()>> {
+    fn walk(path: &Path, files: &mut Vec<PathResult<()>>) -> std::io::Result<()> {
         let mut entries: Vec<_> = std::fs::read_dir(path)?.collect::<Result<_, _>>()?;
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
-            let kind = entry.file_type()?;
-            let name = entry.file_name();
-            if kind.is_symlink() || name.to_string_lossy().starts_with('.') {
+            if entry.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
-            if kind.is_dir() {
-                walk(&entry.path(), files)?;
-            } else if entry.path().extension().is_some_and(|e| e == "lean") {
-                files.push(entry.path());
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {
+                    if let Err(error) = walk(&path, files) {
+                        files.push((path, Err(Failure::Input(error.to_string()))));
+                    }
+                }
+                Ok(kind) if kind.is_file() && path.extension().is_some_and(|e| e == "lean") => {
+                    files.push((path, Ok(())));
+                }
+                Ok(_) => {}
+                Err(error) => files.push((path, Err(Failure::Input(error.to_string())))),
             }
         }
         Ok(())
     }
+
     let mut files = Vec::new();
     for path in paths {
-        let found = if path.is_dir() {
-            walk(path, &mut files)
-        } else {
-            std::fs::metadata(path).map(|_| files.push(path.clone()))
-        };
-        found.map_err(|e| Failure::Input(format!("{}: {e}", path.display())))?;
+        let found = std::fs::metadata(path).and_then(|kind| {
+            if kind.is_dir() {
+                walk(path, &mut files)
+            } else if kind.is_file() {
+                files.push((path.clone(), Ok(())));
+                Ok(())
+            } else {
+                Err(std::io::Error::other("not a regular file or directory"))
+            }
+        });
+        if let Err(error) = found {
+            files.push((path.clone(), Err(Failure::Input(error.to_string()))));
+        }
     }
-    Ok(files)
+
+    let mut seen = HashSet::new();
+    files.retain_mut(|(path, result)| {
+        if result.is_ok() {
+            match std::fs::canonicalize(&*path) {
+                Ok(canonical) => return seen.insert(canonical),
+                Err(error) => *result = Err(Failure::Input(error.to_string())),
+            }
+        }
+        true
+    });
+    files
 }
 
 fn reported(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
@@ -270,7 +323,7 @@ fn report_json(report: &Report, fix: bool, with_source: bool) -> Value {
         value["Path"] = json!(path.display().to_string());
     }
     if fix {
-        value["Changed"] = json!(report.source != report.original);
+        value["Changed"] = json!(report.changed());
         value["Applied"] = json!(report.applied);
         value["Rejected"] = json!(report.rejected);
         if with_source {
@@ -305,21 +358,26 @@ fn diagnostic_lines(report: &Report) -> Vec<String> {
         .collect()
 }
 
-fn print_reports(output: Output, fix: bool, reports: &[Report], errors: &[(PathBuf, Failure)]) {
+fn print_reports(output: Output, fix: bool, files: &[PathResult<Report>]) {
+    let reports = || files.iter().filter_map(|(_, result)| result.as_ref().ok());
     match output {
         Output::Json => {
-            let mut files: Vec<Value> =
-                reports.iter().map(|r| report_json(r, fix, false)).collect();
-            files.extend(errors.iter().map(|(path, error)| {
-                json!({"Path": path.display().to_string(), "Error": error.message()})
-            }));
+            let results: Vec<Value> = files
+                .iter()
+                .map(|(path, result)| match result {
+                    Ok(report) => report_json(report, fix, false),
+                    Err(error) => {
+                        json!({"Path": path.display().to_string(), "Error": error.message()})
+                    }
+                })
+                .collect();
             println!(
                 "{}",
-                json!({"Files": files, "Summary": summary(reports.iter())})
+                json!({"Files": results, "Summary": summary(reports())})
             );
         }
         Output::Text => {
-            for report in reports {
+            for report in reports() {
                 for line in diagnostic_lines(report) {
                     println!("{line}");
                 }
@@ -327,7 +385,7 @@ fn print_reports(output: Output, fix: bool, reports: &[Report], errors: &[(PathB
         }
         Output::Table => {
             println!("Deny\tWarn\tApplied\tRejected\tPath");
-            for report in reports {
+            for report in reports() {
                 let shown = reported(&report.diagnostics);
                 let deny = shown.iter().filter(|d| d.level == Level::Deny).count();
                 println!(
@@ -343,8 +401,10 @@ fn print_reports(output: Output, fix: bool, reports: &[Report], errors: &[(PathB
             }
         }
     }
-    for (path, error) in errors {
-        eprintln!("{}: {}", path.display(), error.message());
+    for (path, result) in files {
+        if let Err(error) = result {
+            eprintln!("{}: {}", path.display(), error.message());
+        }
     }
 }
 
@@ -451,46 +511,44 @@ fn run(cli: Cli) -> Result<i32, Failure> {
         }
         Commands::Source { command } => command,
     };
-    let fix = matches!(command, Source::FixSource(_));
-    let (Source::CheckSource(opts) | Source::FixSource(opts)) = command;
-    if opts.write && (!fix || opts.input.source.is_some()) {
+    let (opts, fix) = match command {
+        Source::CheckSource(opts) => (opts, None),
+        Source::FixSource { options, fix } => (options, Some(fix)),
+    };
+    if fix.as_ref().is_some_and(|fix| fix.write) && opts.input.source.is_some() {
         return Err(Failure::Usage(
             "--write requires fix-source with --file or --paths".into(),
         ));
     }
-    if opts.rules.is_some() && !fix {
-        return Err(Failure::Usage("--rules requires fix-source".into()));
-    }
+    let check = fix.as_ref().is_some_and(|fix| fix.check);
     if let Some(paths) = &opts.input.paths {
-        let mut reports = Vec::new();
-        let mut errors = Vec::new();
-        for path in lean_files(paths)? {
-            match process_file(&opts, fix, &path) {
-                Ok(report) => reports.push(report),
-                Err(failure) => errors.push((path, failure)),
-            }
-        }
-        print_reports(cli.output, fix, &reports, &errors);
-        if errors
+        let files: Vec<_> = lean_files(paths)
+            .into_iter()
+            .map(|(path, found)| {
+                let result = found.and_then(|()| process_file(&opts, fix.as_ref(), &path));
+                (path, result)
+            })
+            .collect();
+        print_reports(cli.output, fix.is_some(), &files);
+        return Ok(files
             .iter()
-            .any(|(_, failure)| matches!(failure, Failure::Internal(_)))
-        {
-            return Ok(255);
-        }
-        let denied = reports
-            .iter()
-            .any(|r| leankeel::exit_code(&r.diagnostics) != 0);
-        return Ok(if denied || !errors.is_empty() { 254 } else { 0 });
+            .map(|(_, result)| match result {
+                Ok(report) => report.exit_code(check),
+                Err(Failure::Internal(_)) => 255,
+                Err(_) => 254,
+            })
+            .max()
+            .unwrap_or(0));
     }
     let report = match &opts.input.file {
-        Some(path) => process_file(&opts, fix, path)?,
+        Some(path) => process_file(&opts, fix.as_ref(), path)?,
         None => {
             let source = read_source(opts.input.source.as_deref().unwrap_or_default())?;
-            process(&opts, fix, source, None)?
+            process(&opts, fix.as_ref(), source, None)?
         }
     };
-    print_report(cli.output, fix, &report)?;
-    Ok(leankeel::exit_code(&report.diagnostics))
+    print_report(cli.output, fix.is_some(), &report)?;
+    Ok(report.exit_code(check))
 }
 
 fn main() {

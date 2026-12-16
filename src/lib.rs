@@ -321,9 +321,19 @@ struct RawMessage {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Raw {
-    #[serde(default)]
-    messages: Vec<RawMessage>,
+    messages: Option<Vec<RawMessage>>,
     error: Option<String>,
+}
+
+fn decode_messages(output: &str) -> Result<Vec<RawMessage>, Failure> {
+    let raw: Raw = serde_json::from_str(output)
+        .map_err(|e| Failure::Internal(format!("invalid adapter output: {e}")))?;
+    if let Some(error) = raw.error {
+        return Err(Failure::Input(error));
+    }
+    raw.messages.ok_or_else(|| {
+        Failure::Internal("invalid adapter output: missing Messages or Error".into())
+    })
 }
 
 struct LineIndex<'a> {
@@ -390,14 +400,9 @@ impl Session {
 
     pub fn analyze(&self, source: &str, policy: &Policy) -> Result<Vec<Diagnostic>, Failure> {
         let output = self.adapter.run(&self.file_name, source)?;
-        let raw: Raw = serde_json::from_str(&output)
-            .map_err(|e| Failure::Internal(format!("invalid adapter output: {e}")))?;
-        if let Some(error) = raw.error {
-            return Err(Failure::Input(error));
-        }
+        let messages = decode_messages(&output)?;
         let lines = LineIndex::new(source);
-        let mut diagnostics: Vec<Diagnostic> = raw
-            .messages
+        let mut diagnostics: Vec<Diagnostic> = messages
             .into_iter()
             .map(|message| {
                 let rule = match (message.kind, message.severity, message.fixes.is_empty()) {
@@ -554,8 +559,14 @@ fn fix_with(
             break;
         }
         let chosen: Vec<&Change> = chosen.into_iter().map(|i| &pending[i]).collect();
-        let after = analyze(&next)?;
-        if accepted(&diagnostics, &after) {
+        let verify = |next: &str| -> Result<Option<Vec<Diagnostic>>, Failure> {
+            if next == current {
+                return Ok(None);
+            }
+            let after = analyze(next)?;
+            Ok(accepted(&diagnostics, &after).then_some(after))
+        };
+        if let Some(after) = verify(&next)? {
             trace(|| format!("accepted {} fixes together", chosen.len()));
             follow(&mut rejected, &chosen, &next);
             applied.extend(chosen.into_iter().cloned());
@@ -563,17 +574,21 @@ fn fix_with(
             diagnostics = after;
             continue;
         }
-        trace(|| format!("{} fixes fail together; trying each", chosen.len()));
+        let retry_individually = chosen.len() > 1;
+        if retry_individually {
+            trace(|| format!("{} fixes fail together; trying each", chosen.len()));
+        }
         for change in chosen {
-            let (next, _) = apply(&current, &[change.edit()])?;
-            let after = analyze(&next)?;
-            if accepted(&diagnostics, &after) {
-                trace(|| format!("accepted {}", change.title));
-                follow(&mut rejected, &[change], &next);
-                applied.push(change.clone());
-                current = next;
-                diagnostics = after;
-                break;
+            if retry_individually {
+                let (next, _) = apply(&current, &[change.edit()])?;
+                if let Some(after) = verify(&next)? {
+                    trace(|| format!("accepted {}", change.title));
+                    follow(&mut rejected, &[change], &next);
+                    applied.push(change.clone());
+                    current = next;
+                    diagnostics = after;
+                    break;
+                }
             }
             trace(|| format!("rejected {}", change.title));
             rejected.push(Change {
@@ -618,6 +633,16 @@ mod tests {
             reason: None,
             new_text: new_text.into(),
         }
+    }
+
+    #[test]
+    fn missing_adapter_payload_is_not_a_clean_result() {
+        assert!(matches!(decode_messages("{}"), Err(Failure::Internal(_))));
+        assert!(decode_messages(r#"{"Messages":[]}"#).unwrap().is_empty());
+        assert!(matches!(
+            decode_messages(r#"{"Error":"unknown option"}"#),
+            Err(Failure::Input(error)) if error == "unknown option"
+        ));
     }
 
     #[test]
@@ -763,8 +788,10 @@ mod tests {
         let first = warning("first warning", "first", 0, 4, "bad");
         let second = warning("second warning", "second", 2, 5, "ok");
         let policy = Policy::new(Vec::new(), None);
+        let attempts = std::cell::RefCell::new(Vec::new());
         let fixed = fix_with(
             |text| {
+                attempts.borrow_mut().push(text.to_owned());
                 Ok(match text {
                     "aa bb" => vec![first.clone(), second.clone()],
                     "aaok" => vec![first.clone()],
@@ -775,6 +802,7 @@ mod tests {
             &policy,
         )
         .unwrap();
+        assert_eq!(attempts.into_inner(), ["aa bb", "badb", "aaok", "bad"]);
         assert_eq!(fixed.source, "aaok");
         assert_eq!(fixed.applied.len(), 1);
         assert_eq!(fixed.applied[0].title, "second");

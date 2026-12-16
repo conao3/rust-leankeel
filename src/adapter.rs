@@ -17,12 +17,13 @@ fn die_with_parent(command: &mut Command) {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
+        let parent = std::process::id() as libc::pid_t;
         unsafe {
-            command.pre_exec(|| {
+            command.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-                if libc::getppid() == 1 {
+                if libc::getppid() != parent {
                     libc::raise(libc::SIGKILL);
                 }
                 Ok(())
@@ -45,15 +46,21 @@ fn module_setup(file: &Path, project: &Path) -> Result<Value, Failure> {
         .map_err(|e| Failure::Internal(format!("cannot start lake: {e}")))?;
     if !output.status.success() {
         return Err(Failure::Input(format!(
-            "lake setup-file {} failed in {}:\n{}{}",
+            "lake setup-file {} failed in {} ({}):\n{}{}",
             file.display(),
             project.display(),
+            output.status,
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         )));
     }
-    serde_json::from_slice(&output.stdout)
-        .map_err(|e| Failure::Internal(format!("invalid lake setup-file output: {e}")))
+    serde_json::from_slice(&output.stdout).map_err(|e| {
+        Failure::Internal(format!(
+            "invalid lake setup-file output for {} in {}: {e}",
+            file.display(),
+            project.display()
+        ))
+    })
 }
 
 impl Adapter {
@@ -100,18 +107,24 @@ impl Adapter {
             "Setup": self.setup,
         });
         let mut stdin = child.stdin.take().expect("stdin is piped");
-        let written = writeln!(stdin, "{request}");
-        drop(stdin);
-        let output = child
-            .wait_with_output()
-            .map_err(|e| Failure::Internal(format!("the Lean adapter failed: {e}")))?;
-        if !output.status.success() || written.is_err() {
+        // Drain output while writing, since Lake or a plugin can print before reading.
+        let (output, written) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || writeln!(stdin, "{request}"));
+            (
+                child.wait_with_output(),
+                writer.join().expect("adapter writer panicked"),
+            )
+        });
+        let output =
+            output.map_err(|e| Failure::Internal(format!("the Lean adapter failed: {e}")))?;
+        if !output.status.success() {
             return Err(Failure::Internal(format!(
                 "the Lean adapter failed ({}): {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
+        written.map_err(|e| Failure::Internal(format!("cannot write to the Lean adapter: {e}")))?;
         String::from_utf8(output.stdout)
             .map_err(|e| Failure::Internal(format!("invalid adapter output: {e}")))
     }

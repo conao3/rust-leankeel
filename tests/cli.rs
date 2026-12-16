@@ -426,6 +426,84 @@ fn lake_project_imports_options_and_paths() {
 }
 
 #[test]
+fn overlapping_path_inputs_are_checked_once_even_when_a_path_is_missing() {
+    let dir = workspace("paths-overlap");
+    std::fs::create_dir(dir.join("Sub")).unwrap();
+    std::fs::write(dir.join("Main.lean"), UNUSED_VARIABLE).unwrap();
+    std::fs::write(dir.join("Sub/Other.lean"), "def other : Nat := 1\n").unwrap();
+    std::fs::write(dir.join(".Hidden.lean"), UNUSED_VARIABLE).unwrap();
+    std::os::unix::fs::symlink("Main.lean", dir.join("Alias.lean")).unwrap();
+    let run = leankeel_in(
+        &dir,
+        &[
+            "source",
+            "check-source",
+            "--paths",
+            "Sub/Other.lean",
+            "Missing.lean",
+            ".",
+            "./Main.lean",
+        ],
+        "",
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    let files = report["Files"].as_array().unwrap();
+    let paths: Vec<_> = files.iter().map(|f| f["Path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["Sub/Other.lean", "Missing.lean", "./Main.lean"]);
+    assert!(files[1]["Error"].is_string());
+    assert!(run.stderr.contains("Missing.lean"), "{}", run.stderr);
+    assert_eq!(report["Summary"]["Warn"], 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn fix_check_reports_verified_changes_without_writing() {
+    let dir = workspace("fix-check");
+    let file = dir.join("Sample.lean");
+    std::fs::write(&file, UNUSED_VARIABLE).unwrap();
+
+    for input in ["--file", "--paths"] {
+        let run = leankeel_in(
+            &dir,
+            &["source", "fix-source", input, "Sample.lean", "--check"],
+            "",
+        );
+        assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+        let report = run.json();
+        let result = if input == "--paths" {
+            &report["Files"][0]
+        } else {
+            &report
+        };
+        assert_eq!(result["Changed"], true);
+        assert_eq!(report["Summary"]["Applied"], 2);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), UNUSED_VARIABLE);
+    }
+
+    let run = leankeel_in(
+        &dir,
+        &[
+            "source",
+            "fix-source",
+            "--file",
+            "Sample.lean",
+            "--check",
+            "--write",
+        ],
+        "",
+    );
+    assert_eq!(run.code, 252, "{}", run.stderr);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), UNUSED_VARIABLE);
+
+    let run = leankeel(&["source", "fix-source", "--source", SHADOWING_FIX, "--check"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(run.json()["Changed"], false);
+    assert_eq!(run.json()["Summary"]["Rejected"], 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_missing_file_is_an_input_error() {
     let run = leankeel(&["source", "check-source", "--file", "/nonexistent/A.lean"]);
     assert_eq!(run.code, 254);
@@ -436,6 +514,10 @@ fn a_missing_file_is_an_input_error() {
 fn grammar_errors_exit_252() {
     assert_eq!(leankeel(&["source", "check-source"]).code, 252);
     assert_eq!(leankeel(&["source", "check-source", "A.lean"]).code, 252);
+    assert_eq!(
+        leankeel(&["source", "check-source", "--source", "", "--check"]).code,
+        252
+    );
     let run = leankeel(&["source", "check-source", "--source", "", "--write"]);
     assert_eq!(run.code, 252);
     let run = leankeel(&[
@@ -622,7 +704,7 @@ fn files_of_the_module_system_are_checked_and_fixed() {
 
 #[test]
 fn crlf_source_is_fixed_at_the_right_offsets() {
-    let source = "def a : Nat := 1\r\ndef f (x y : Nat) : Nat := x\r\n";
+    let source = "-- 日本語 γ 🌊\r\ndef f (α y : Nat) : Nat := α";
     let report = check(source);
     let offset = source.find('y').unwrap();
     assert_eq!(report["Diagnostics"][0]["Range"]["Start"]["Offset"], offset);
@@ -633,7 +715,7 @@ fn crlf_source_is_fixed_at_the_right_offsets() {
     let fixed = fix(source, &[]);
     assert_eq!(
         fixed["Source"],
-        "def a : Nat := 1\r\ndef f (x _y : Nat) : Nat := x\r\n"
+        "-- 日本語 γ 🌊\r\ndef f (α _y : Nat) : Nat := α"
     );
     assert_eq!(fixed["Applied"].as_array().unwrap().len(), 1);
     assert_eq!(fixed["Applied"][0]["Range"]["Start"]["Offset"], offset);
@@ -647,6 +729,7 @@ fn paths_report_an_internal_failure_with_255() {
             "source",
             "check-source",
             "--paths",
+            "tests/fixtures/missing.lean",
             "tests/fixtures/Sample.lean",
         ])
         .env("HOME", std::env::temp_dir())
@@ -660,6 +743,8 @@ fn paths_report_an_internal_failure_with_255() {
     };
     assert_eq!(run.code, 255, "{}\n{}", run.stdout, run.stderr);
     let report = run.json();
-    assert_eq!(report["Files"][0]["Path"], "tests/fixtures/Sample.lean");
+    assert_eq!(report["Files"][0]["Path"], "tests/fixtures/missing.lean");
     assert!(report["Files"][0]["Error"].is_string());
+    assert_eq!(report["Files"][1]["Path"], "tests/fixtures/Sample.lean");
+    assert!(report["Files"][1]["Error"].is_string());
 }

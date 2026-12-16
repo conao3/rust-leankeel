@@ -73,7 +73,7 @@ The command line follows the AWS CLI grammar: named parameters only, JSON by def
 
 ```text
 leankeel [--output json|text|table] [--debug] source check-source <input>
-leankeel [--output json|text|table] [--debug] source fix-source <input> [--write] [--rules RULE...]
+leankeel [--output json|text|table] [--debug] source fix-source <input> [--write | --check] [--rules RULE...]
 leankeel [--output json|text|table] rule list-rules
 ```
 
@@ -82,7 +82,8 @@ The input is one of:
 - `--file PATH`: a Lean file.
 - `--source TEXT`: literal source, or `file://PATH`; `file:///dev/stdin` reads standard input.
 - `--paths PATH...`: files and directories. Leankeel searches directories for `.lean` files and
-  skips symbolic links and names that start with `.`.
+  skips symbolic links and names that start with `.`. Overlapping inputs are processed once,
+  using the first path found. A path error is reported without skipping the other inputs.
 
 `--project-dir DIR` names the Lake project; by default it is the nearest directory above the
 input that holds `lakefile.toml` or `lakefile.lean`. `--config FILE` names the configuration;
@@ -134,6 +135,10 @@ The JSON adds `Changed`, `Applied`, `Rejected` and, for `--file` and `--source`,
 `Source`. `--write` writes changed files back. `--output text` prints the fixed source for
 `--file` and `--source`.
 
+Use `--check` in CI to exit 254 when a verified fix would change any input. It prints the
+normal fix report without writing source files and cannot be combined with `--write`. Rejected
+suggestions alone do not fail the check.
+
 `--rules` selects the rules to fix. Without it, Leankeel uses `fix.rules` in `leankeel.toml`,
 and without that, the rules that `rule list-rules` marks `default`. Leankeel doesn't fix a
 diagnostic whose level is `allow`.
@@ -144,7 +149,7 @@ diagnostic whose level is `allow`.
 | --- | --- |
 | 0 | No diagnostic is denied. |
 | 252 | The command line is malformed. |
-| 254 | A diagnostic is denied, or Leankeel couldn't read or elaborate an input. |
+| 254 | A diagnostic is denied, Leankeel couldn't read or elaborate an input, or `--check` found a verified change. |
 | 255 | Leankeel itself failed. |
 
 ## Rules
