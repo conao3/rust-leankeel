@@ -316,7 +316,8 @@ nix build
 ```
 
 `make check` builds the adapter, checks formatting, runs Clippy, checks the Lean theorems,
-confirms that the generated Rust in `.leanfran/cache/` and `lean/` matches the source, and runs
+checks proof hygiene on the generated Lean proofs under `lean/` with `lean/leankeel.toml`,
+verifies that the generated files in `.leanfran/cache/` and `lean/` match the source, and runs
 the tests.
 
 The `audit/` Lake package runs [leanassay](https://github.com/conao3/lean-leanassay)

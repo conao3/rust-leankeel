@@ -8,6 +8,9 @@ check: build
 	nix fmt -- --ci
 	cargo clippy --all-targets -- -D warnings
 	lake -d lean build --wfail
+	LEANKEEL_ADAPTER="$$(pwd)/native/.lake/build/bin/leankeel-adapter" \
+		"$${CARGO_TARGET_DIR:-target}/debug/leankeel" --output text source check-source \
+		--config lean/leankeel.toml --paths lean
 	git diff --exit-code -- .leanfran lean
 	test -z "$$(git ls-files --others --exclude-standard -- .leanfran lean)"
 	LEANKEEL_ADAPTER="$$(pwd)/native/.lake/build/bin/leankeel-adapter" cargo test

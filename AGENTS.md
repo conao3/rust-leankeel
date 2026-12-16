@@ -107,8 +107,8 @@ fails when they differ from what the build generates.
 ## Verification
 
 - `nix develop --command make check`: adapter build, `nix fmt -- --ci`, Clippy, `lake -d lean build --wfail`
-  for the theorems,
-  the generated-code check, unit tests and the CLI tests in `tests/cli.rs`
+  for the theorems, a proof-hygiene self-check of the generated Lean proofs under `lean/` using
+  `lean/leankeel.toml`, the generated-code check, unit tests and the CLI tests in `tests/cli.rs`
   (which run the adapter, including the Lake projects under `tests/fixtures/`: package options and
   imports in `project`, a linter defined by the project and module-system files in `extension`).
 - `nix develop --command make audit`: the mutation audit of the theorems.
