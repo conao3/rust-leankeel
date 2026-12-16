@@ -134,6 +134,20 @@ pub struct Rule {
 
 pub const TRY_THIS: &str = "lean.tryThis";
 
+const CUSTOM_AXIOM: &str = "leankeel.customAxiom";
+const NON_STANDARD_AXIOM: &str = "leankeel.nonStandardAxiom";
+const UNSAFE_DECL: &str = "leankeel.unsafeDecl";
+const EXTERN_DECL: &str = "leankeel.externDecl";
+const IMPLEMENTED_BY: &str = "leankeel.implementedBy";
+const HYGIENE_RULES: &[&str] = &[
+    CUSTOM_AXIOM,
+    NON_STANDARD_AXIOM,
+    UNSAFE_DECL,
+    EXTERN_DECL,
+    IMPLEMENTED_BY,
+];
+const STANDARD_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
+
 pub const RULES: &[Rule] = &[
     Rule {
         id: "linter.unusedVariables",
@@ -171,6 +185,41 @@ pub const RULES: &[Rule] = &[
         summary: "A declaration depends on `sorry`.",
     },
     Rule {
+        id: CUSTOM_AXIOM,
+        option: None,
+        default: Level::Allow,
+        fix: FixSupport::None,
+        summary: "A local declaration introduces a custom axiom.",
+    },
+    Rule {
+        id: NON_STANDARD_AXIOM,
+        option: None,
+        default: Level::Allow,
+        fix: FixSupport::None,
+        summary: "A local declaration depends on axioms outside the allowed list.",
+    },
+    Rule {
+        id: UNSAFE_DECL,
+        option: None,
+        default: Level::Allow,
+        fix: FixSupport::None,
+        summary: "A local declaration is unsafe.",
+    },
+    Rule {
+        id: EXTERN_DECL,
+        option: None,
+        default: Level::Allow,
+        fix: FixSupport::None,
+        summary: "A local declaration has the extern attribute.",
+    },
+    Rule {
+        id: IMPLEMENTED_BY,
+        option: None,
+        default: Level::Allow,
+        fix: FixSupport::None,
+        summary: "A local declaration has the implemented_by attribute.",
+    },
+    Rule {
         id: TRY_THIS,
         option: None,
         default: Level::Warn,
@@ -203,6 +252,7 @@ pub const RULES: &[Rule] = &[
 pub struct Policy {
     pub settings: Vec<(String, Level)>,
     pub fix_rules: Vec<String>,
+    pub allowed_axioms: Vec<String>,
 }
 
 impl Policy {
@@ -210,6 +260,7 @@ impl Policy {
         let defaults = RULES.iter().map(|rule| (rule.id.to_owned(), rule.default));
         Policy {
             settings: settings.into_iter().chain(defaults).collect(),
+            allowed_axioms: STANDARD_AXIOMS.iter().map(|name| (*name).into()).collect(),
             fix_rules: fix_rules.unwrap_or_else(|| {
                 RULES
                     .iter()
@@ -320,20 +371,61 @@ struct RawMessage {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
+struct AxiomDependency {
+    name: String,
+    start: Position,
+    end: Position,
+    axioms: Vec<String>,
+}
+
+impl AxiomDependency {
+    fn message(self, policy: &Policy) -> Option<RawMessage> {
+        let disallowed =
+            policy::model::disallowed_axioms(policy.allowed_axioms.clone(), self.axioms);
+        if disallowed.is_empty() {
+            return None;
+        }
+        let message = format!(
+            "Declaration '{}' depends on disallowed axioms: {}.",
+            self.name,
+            disallowed.join(", ")
+        );
+        Some(RawMessage {
+            kind: Some(NON_STANDARD_AXIOM.into()),
+            severity: Severity::Warning,
+            start: self.start,
+            end: self.end,
+            text: message.clone(),
+            message,
+            fixes: Vec::new(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct Raw {
     messages: Option<Vec<RawMessage>>,
+    #[serde(default)]
+    axiom_dependencies: Vec<AxiomDependency>,
     error: Option<String>,
 }
 
-fn decode_messages(output: &str) -> Result<Vec<RawMessage>, Failure> {
+fn decode_messages(output: &str, policy: &Policy) -> Result<Vec<RawMessage>, Failure> {
     let raw: Raw = serde_json::from_str(output)
         .map_err(|e| Failure::Internal(format!("invalid adapter output: {e}")))?;
     if let Some(error) = raw.error {
         return Err(Failure::Input(error));
     }
-    raw.messages.ok_or_else(|| {
+    let mut messages = raw.messages.ok_or_else(|| {
         Failure::Internal("invalid adapter output: missing Messages or Error".into())
-    })
+    })?;
+    messages.extend(
+        raw.axiom_dependencies
+            .into_iter()
+            .filter_map(|entry| entry.message(policy)),
+    );
+    Ok(messages)
 }
 
 struct LineIndex<'a> {
@@ -399,8 +491,15 @@ impl Session {
     }
 
     pub fn analyze(&self, source: &str, policy: &Policy) -> Result<Vec<Diagnostic>, Failure> {
-        let output = self.adapter.run(&self.file_name, source)?;
-        let messages = decode_messages(&output)?;
+        let hygiene_rules: Vec<_> = HYGIENE_RULES
+            .iter()
+            .copied()
+            .filter(|rule| policy.level(rule, Severity::Warning) != Level::Allow)
+            .collect();
+        let output = self
+            .adapter
+            .run_with_hygiene(&self.file_name, source, &hygiene_rules)?;
+        let messages = decode_messages(&output, policy)?;
         let lines = LineIndex::new(source);
         let mut diagnostics: Vec<Diagnostic> = messages
             .into_iter()
@@ -637,10 +736,18 @@ mod tests {
 
     #[test]
     fn missing_adapter_payload_is_not_a_clean_result() {
-        assert!(matches!(decode_messages("{}"), Err(Failure::Internal(_))));
-        assert!(decode_messages(r#"{"Messages":[]}"#).unwrap().is_empty());
+        let policy = Policy::new(Vec::new(), None);
         assert!(matches!(
-            decode_messages(r#"{"Error":"unknown option"}"#),
+            decode_messages("{}", &policy),
+            Err(Failure::Internal(_))
+        ));
+        assert!(
+            decode_messages(r#"{"Messages":[]}"#, &policy)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            decode_messages(r#"{"Error":"unknown option"}"#, &policy),
             Err(Failure::Input(error)) if error == "unknown option"
         ));
     }

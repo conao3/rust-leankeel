@@ -113,11 +113,19 @@ struct FixConfig {
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct AxiomsConfig {
+    allow: Option<Vec<String>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Config {
     #[serde(default)]
     rules: BTreeMap<String, Level>,
     #[serde(default)]
     fix: FixConfig,
+    #[serde(default)]
+    axioms: AxiomsConfig,
     #[serde(default)]
     lean_options: BTreeMap<String, toml::Value>,
 }
@@ -203,7 +211,10 @@ fn process(
         .or_else(|| find_upward(start, &["lakefile.toml", "lakefile.lean"]));
     let session = Session::new(path, project, lean_options(&config)?)?;
     let fix_rules = fix.and_then(|fix| fix.rules.clone()).or(config.fix.rules);
-    let policy = Policy::new(config.rules.into_iter().collect(), fix_rules);
+    let mut policy = Policy::new(config.rules.into_iter().collect(), fix_rules);
+    if let Some(allowed) = config.axioms.allow {
+        policy.allowed_axioms = allowed;
+    }
     let path = path.map(Path::to_owned);
     if fix.is_some() {
         let fixed = leankeel::fix(&session, &source, &policy)?;

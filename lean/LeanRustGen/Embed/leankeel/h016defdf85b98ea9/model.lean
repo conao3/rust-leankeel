@@ -24,6 +24,17 @@ def fixable (level : Level) (selected : Bool) : Bool :=
 def exitCode (levels : List Level) : Nat :=
   if levels.contains .deny then 254 else 0
 
+def disallowedAxioms (allowed : List String) (used : List String) : List String :=
+  used.filter (fun name => !allowed.contains name)
+
+theorem disallowedAxioms_eq_filter (allowed used : List String) :
+    disallowedAxioms allowed used = used.filter (fun name => decide (name ∉ allowed)) := by
+  simp [disallowedAxioms]
+
+theorem mem_disallowedAxioms (name : String) (allowed used : List String) :
+    name ∈ disallowedAxioms allowed used ↔ name ∈ used ∧ name ∉ allowed := by
+  simp [disallowedAxioms_eq_filter]
+
 theorem error_is_deny (settings : List (String × Level)) (rule : String) :
     level settings rule .error = .deny := rfl
 

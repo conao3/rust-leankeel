@@ -4,18 +4,23 @@ Rust edition 2024, clap derive, serde, toml, leanfran, flake-parts and treefmt-n
 notes/new-project-stack.md, notes/lang/rust.md and notes/lang/lean.md. Run
 `nix develop --command make check` and `nix build` before committing.
 
-Leankeel reports Lean's diagnostics as rules and applies the fixes Lean suggests. It adds no
-checks of its own: detection belongs to Lean, Lake and library linters. A rule is the message
-kind Lean attaches, used verbatim.
+Leankeel reports Lean's diagnostics as rules using the message kinds that Lean attaches. It
+applies the fixes Lean suggests. Its opt-in `leankeel.*` proof-hygiene rules inspect the elaborated
+environment for custom axioms, axiom dependencies, unsafe declarations, and the `extern` and
+`implemented_by` attributes. Each defaults to `allow` and has no fix.
 
 ## Lean and Rust
 
 `native/Main.lean` is the adapter, a native Lean 4.35.0 program. It reads one JSON request
-(`FileName`, `Source`, `Options`, `Setup`) from standard input, runs the frontend with
+(`FileName`, `Source`, `Options`, `Setup`, `HygieneRules`) from standard input, runs the frontend with
 `Elab.async` enabled, and prints one JSON object with every message: kind, severity, range, full
 text, text without hints, and the suggestions embedded in the message as hint widgets. Code
 action titles come from the `TryThisInfo` nodes of the info trees. A failure of the analysis
-itself is returned as `{"Error": ...}`.
+itself is returned as `{"Error": ...}`. Proof-hygiene analysis uses local constants from the final
+environment, including private user declarations, and skips compiler-generated details. The
+adapter returns `AxiomDependencies` for the enabled `leankeel.nonStandardAxiom` rule. Rust applies
+the generated policy with `[axioms] allow`, which replaces the default list of `propext`,
+`Classical.choice`, and `Quot.sound`.
 
 The decisions about the source are Lean definitions with theorems, embedded with `leanfran::lean!`
 and generated into Rust. Add to these blocks when a rule is deterministic and independent of I/O:
@@ -23,7 +28,7 @@ and generated into Rust. Add to these blocks when a rule is deterministic and in
 - `src/plan.rs`: `pieces` and `chosen` select non-overlapping edits and describe the new text;
   `shift` moves the span of a rejected fix across applied edits.
 - `src/verdict.rs`: `accept` keeps a change only when diagnostics shrink without a new one.
-- `src/policy.rs`: `level`, `fixable` and `exitCode`.
+- `src/policy.rs`: `level`, `fixable`, `exitCode` and `disallowedAxioms`.
 
 The properties proved in these blocks are:
 
@@ -54,12 +59,13 @@ The properties proved in these blocks are:
 | `level_defaults` | Unconfigured warnings default to warn and information to allow. |
 | `level_override` | The first matching setting applies to both non-error severities. |
 | `fixable_iff` | A diagnostic is fixable exactly when selected and at warn or deny level. |
+| `disallowedAxioms_eq_filter` | Axiom filtering preserves the order and multiplicity of disallowed dependencies. |
+| `mem_disallowedAxioms` | An axiom appears in the result exactly when it is used and outside the allow list. |
 
 `audit/` is a separate Lake package using
 [leanassay](https://github.com/conao3/lean-leanassay) at the revision pinned in its
-manifest. It audits all seven generated functions called by Rust: `pieces`,
-`chosen`, `shift`, `accept`, `level`, `fixable` and `exitCode`. Each function has
-an `#assay` command in `audit/Audit/`, grouped by its source block. Add a useful
+manifest. All eight generated functions called by Rust have an `#assay` command in
+`audit/Audit/`, grouped by source block. Add a useful
 theorem and an audit command with each generated function used by Rust.
 `make audit` (`lake -d audit build --wfail`) runs on the developer's machine after a change to a
 generated function or a theorem. It rejects missing theorems, functions whose mutants
@@ -76,9 +82,10 @@ with their own scope. Equivalent results mean equal outputs on sampled inputs.
 | `level` | 9 | 9 | 0 | 0 | 0 | 0 |
 | `fixable` | 6 | 6 | 0 | 0 | 0 | 0 |
 | `exitCode` | 6 | 6 | 0 | 0 | 0 | 0 |
-| Total | 40 | 40 | 0 | 0 | 0 | 0 |
+| `disallowedAxioms` | 8 | 8 | 0 | 0 | 0 | 0 |
+| Total | 48 | 48 | 0 | 0 | 0 | 0 |
 
-All seven Rust entry points are included; exclusions and timeouts are both zero.
+The audit covers all eight Rust entry points. Exclusions and timeouts are both zero.
 
 Rust owns the command line, configuration, file and process I/O, `lake setup-file` and
 `lake env`. `src/lib.rs` calls the generated functions on the real path; do not reimplement

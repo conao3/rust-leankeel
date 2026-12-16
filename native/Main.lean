@@ -9,6 +9,7 @@ structure Request where
   source : String
   options : Json := Json.mkObj []
   setup : Option ModuleSetup := none
+  hygieneRules : Array String := #[]
 
 def Request.ofJson (json : Json) : Except String Request := do
   let fileName ← json.getObjValAs? String "FileName"
@@ -17,7 +18,10 @@ def Request.ofJson (json : Json) : Except String Request := do
   let setup ← match json.getObjVal? "Setup" with
     | .ok .null | .error _ => pure none
     | .ok value => some <$> fromJson? value
-  return { fileName, source, options, setup }
+  let hygieneRules ← match json.getObjVal? "HygieneRules" with
+    | .error _ => pure #[]
+    | .ok value => fromJson? value
+  return { fileName, source, options, setup, hygieneRules }
 
 def optionsOfJson (json : Json) : Except String Options := do
   let .obj entries := json | throw "Options must be an object"
@@ -119,6 +123,59 @@ def message (map : FileMap) (known : Array Suggestion) (m : Message) : IO Json :
     ("Text", ← (withoutHints m.data).toString),
     ("Fixes", Json.arr (fixes map known m.data))]
 
+def hygieneMessage (kind text : String) (start stop : Json) : Json :=
+  Json.mkObj [
+    ("Kind", kind), ("Severity", "warning"), ("Start", start), ("End", stop),
+    ("Message", text), ("Text", text), ("Fixes", Json.arr #[])]
+
+def hygiene (map : FileMap) (rules : Array String) : CoreM (Array Json × Array Json) := do
+  let env ← getEnv
+  let mut messages := #[]
+  let mut dependencies := #[]
+  for (name, info) in env.constants.map₂ do
+    let userName := privateToUserName name
+    if userName.isInternalDetail || name.hasMacroScopes || isReservedName env name ||
+        isAuxRecursor env name || isNoConfusion env name then
+      continue
+    if let .recInfo _ := info then
+      continue
+    let isAxiom := match info with
+      | .axiomInfo _ => true
+      | _ => false
+    let customAxiom := isAxiom && rules.contains "leankeel.customAxiom"
+    let unsafeDecl := info.isUnsafe && rules.contains "leankeel.unsafeDecl"
+    let externDecl := isExtern env name && rules.contains "leankeel.externDecl"
+    let implementedBy := if rules.contains "leankeel.implementedBy" then
+      Lean.Compiler.getImplementedBy? env name else none
+    let axioms ← if !isAxiom && rules.contains "leankeel.nonStandardAxiom" then
+      tryCatchRuntimeEx (collectAxioms name) (fun _ => pure #[])
+    else pure #[]
+    unless customAxiom || unsafeDecl || externDecl || implementedBy.isSome || !axioms.isEmpty do
+      continue
+    let (start, stop) ← match ← findDeclarationRanges? name with
+      | some ranges => pure (map.ofPosition ranges.selectionRange.pos,
+          map.ofPosition ranges.selectionRange.endPos)
+      | none => pure (⟨0⟩, ⟨0⟩)
+    let start := position map start
+    let stop := position map stop
+    if customAxiom then
+      messages := messages.push (hygieneMessage "leankeel.customAxiom"
+        s!"Declaration '{userName}' introduces a custom axiom." start stop)
+    if unsafeDecl then
+      messages := messages.push (hygieneMessage "leankeel.unsafeDecl"
+        s!"Declaration '{userName}' is unsafe." start stop)
+    if externDecl then
+      messages := messages.push (hygieneMessage "leankeel.externDecl"
+        s!"Declaration '{userName}' has an extern implementation." start stop)
+    if let some impl := implementedBy then
+      messages := messages.push (hygieneMessage "leankeel.implementedBy"
+        s!"Declaration '{userName}' is implemented by '{privateToUserName impl}'." start stop)
+    unless axioms.isEmpty do
+      dependencies := dependencies.push (Json.mkObj [
+        ("Name", toString userName), ("Start", start), ("End", stop),
+        ("Axioms", toJson (axioms.map toString))])
+  return (messages, dependencies)
+
 def analyze (request : Request) : IO Json := do
   let requested ← IO.ofExcept (optionsOfJson request.options)
   let package := match request.setup with
@@ -151,7 +208,12 @@ def analyze (request : Request) : IO Json := do
   let known := state.commandState.infoState.trees.foldl
     (fun found tree => titles map tree found) #[]
   let messages ← state.commandState.messages.toList.mapM (message map known)
-  return Json.mkObj [("Messages", Json.arr messages.toArray)]
+  let (hygieneMessages, dependencies) ← if request.hygieneRules.isEmpty then pure (#[], #[]) else
+    (hygiene map request.hygieneRules).toIO' { fileName := request.fileName, fileMap := map }
+      { env := state.commandState.env.setExporting false }
+  return Json.mkObj [
+    ("Messages", Json.arr (messages.toArray ++ hygieneMessages)),
+    ("AxiomDependencies", Json.arr dependencies)]
 
 end Leankeel
 

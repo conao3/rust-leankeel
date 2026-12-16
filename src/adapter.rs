@@ -85,6 +85,15 @@ impl Adapter {
     }
 
     pub fn run(&self, file_name: &str, source: &str) -> Result<String, Failure> {
+        self.run_with_hygiene(file_name, source, &[])
+    }
+
+    pub(crate) fn run_with_hygiene(
+        &self,
+        file_name: &str,
+        source: &str,
+        hygiene_rules: &[&str],
+    ) -> Result<String, Failure> {
         let mut command = match &self.project {
             Some(project) => {
                 let mut lake = Command::new("lake");
@@ -105,6 +114,7 @@ impl Adapter {
             "Source": source,
             "Options": self.options,
             "Setup": self.setup,
+            "HygieneRules": hygiene_rules,
         });
         let mut stdin = child.stdin.take().expect("stdin is piped");
         // Drain output while writing, since Lake or a plugin can print before reading.

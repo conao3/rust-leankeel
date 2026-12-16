@@ -246,6 +246,208 @@ fn sorry_is_reported_without_a_fix() {
     assert_eq!(fix(source, &[])["Changed"], false);
 }
 
+const PROOF_HYGIENE_RULES: &[&str] = &[
+    "leankeel.customAxiom",
+    "leankeel.nonStandardAxiom",
+    "leankeel.unsafeDecl",
+    "leankeel.externDecl",
+    "leankeel.implementedBy",
+];
+
+const PROOF_HYGIENE_SOURCE: &str = r#"
+-- 日本語
+private axiom α : True
+theorem assumesAlpha : True := α
+theorem computed : 1 + 1 = 2 := by native_decide
+unsafe def risky (n : Nat) : Nat := if n == 0 then n else risky (n - 1)
+@[extern "lean_nat_add"] opaque foreignAdd (a b : Nat) : Nat := a + b
+def replacement : Nat := 1
+@[implemented_by replacement] def exposed : Nat := 0
+"#;
+
+fn hygiene_settings(level: &str) -> String {
+    let mut config = String::from("[rules]\n");
+    for rule in PROOF_HYGIENE_RULES {
+        config.push_str(&format!("{rule:?} = {level:?}\n"));
+    }
+    config
+}
+
+#[test]
+fn proof_hygiene_is_silent_by_default() {
+    let run = leankeel(&["source", "check-source", "--source", PROOF_HYGIENE_SOURCE]);
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(run.json()["Diagnostics"], serde_json::json!([]));
+}
+
+#[test]
+fn proof_hygiene_reports_local_declarations_at_their_names() {
+    let dir = workspace("proof-hygiene");
+    let expected = [
+        ("leankeel.customAxiom", "α", "custom axiom"),
+        ("leankeel.nonStandardAxiom", "assumesAlpha", "α"),
+        ("leankeel.nonStandardAxiom", "computed", "native_decide"),
+        ("leankeel.unsafeDecl", "risky", "unsafe"),
+        ("leankeel.externDecl", "foreignAdd", "extern"),
+        ("leankeel.implementedBy", "exposed", "replacement"),
+    ];
+    for (level, code) in [("warn", 0), ("deny", 254)] {
+        std::fs::write(dir.join("leankeel.toml"), hygiene_settings(level)).unwrap();
+        let run = leankeel_in(
+            &dir,
+            &["source", "check-source", "--source", PROOF_HYGIENE_SOURCE],
+            "",
+        );
+        assert_eq!(run.code, code, "{}\n{}", run.stdout, run.stderr);
+        let report = run.json();
+        let diagnostics = report["Diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), expected.len(), "{report}");
+        for (diagnostic, (rule, name, message)) in diagnostics.iter().zip(expected) {
+            assert_eq!(diagnostic["Rule"], rule);
+            assert_eq!(diagnostic["Level"], level);
+            assert_eq!(diagnostic["Severity"], "warning");
+            assert_eq!(diagnostic["Fixes"], serde_json::json!([]));
+            assert!(
+                diagnostic["Message"].as_str().unwrap().contains(message),
+                "{diagnostic}"
+            );
+            let range = &diagnostic["Range"];
+            let start = range["Start"]["Offset"].as_u64().unwrap() as usize;
+            let end = range["End"]["Offset"].as_u64().unwrap() as usize;
+            assert_eq!(&PROOF_HYGIENE_SOURCE[start..end], name);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn proof_hygiene_checks_private_module_declarations_and_transitive_sorry() {
+    let dir = workspace("proof-hygiene-sorry");
+    std::fs::write(
+        dir.join("leankeel.toml"),
+        "[rules]\nhasSorry = \"allow\"\n\"leankeel.nonStandardAxiom\" = \"deny\"\n",
+    )
+    .unwrap();
+    let source = "module\n\ntheorem pending : True := by sorry\ndef downstream : Subtype (fun _ : Nat => True) := ⟨0, pending⟩\n";
+    let run = leankeel_in(&dir, &["source", "check-source", "--source", source], "");
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    assert_eq!(rules(&report), ["leankeel.nonStandardAxiom"; 2]);
+    for (diagnostic, name) in report["Diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["pending", "downstream"])
+    {
+        let message = diagnostic["Message"].as_str().unwrap();
+        assert!(
+            message.contains(name) && message.contains("sorryAx"),
+            "{message}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn proof_hygiene_checks_imported_axiom_dependencies_on_local_declarations() {
+    let dir = workspace("proof-hygiene-import");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/extension"),
+        &dir,
+    );
+    std::fs::write(dir.join("leankeel.toml"), hygiene_settings("deny")).unwrap();
+    std::fs::write(dir.join("Ext/Assumptions.lean"), "axiom imported : True\n").unwrap();
+    std::fs::write(
+        dir.join("Ext/Use.lean"),
+        "import Ext.Assumptions\ntheorem localProof : True := imported\n",
+    )
+    .unwrap();
+    let run = leankeel_in(
+        &dir,
+        &["source", "check-source", "--file", "Ext/Use.lean"],
+        "",
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    assert_eq!(rules(&report), ["leankeel.nonStandardAxiom"]);
+    assert_eq!(
+        report["Diagnostics"][0]["Message"],
+        "Declaration 'localProof' depends on disallowed axioms: imported."
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn proof_hygiene_accepts_the_standard_axioms() {
+    let dir = workspace("proof-hygiene-standard");
+    let config = hygiene_settings("deny");
+    std::fs::write(dir.join("leankeel.toml"), &config).unwrap();
+    let source = r#"
+theorem logical {p q : Prop} (h : p ↔ q) : p = q := propext h
+noncomputable def chosen : Nat := Classical.choice ⟨7⟩
+theorem quotient :
+    Quot.mk (fun _ _ : Nat => True) 0 = Quot.mk (fun _ _ : Nat => True) 1 :=
+  Quot.sound trivial
+"#;
+    let run = leankeel_in(&dir, &["source", "check-source", "--source", source], "");
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(run.json()["Diagnostics"], serde_json::json!([]));
+
+    std::fs::write(
+        dir.join("leankeel.toml"),
+        format!("{config}\n[axioms]\nallow = []\n"),
+    )
+    .unwrap();
+    let run = leankeel_in(&dir, &["source", "check-source", "--source", source], "");
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    assert_eq!(rules(&report), ["leankeel.nonStandardAxiom"; 3]);
+    for (diagnostic, axiom) in report["Diagnostics"].as_array().unwrap().iter().zip([
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ]) {
+        assert!(
+            diagnostic["Message"].as_str().unwrap().contains(axiom),
+            "{diagnostic}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_axiom_allow_list_permits_only_named_axioms() {
+    let dir = workspace("proof-hygiene-config");
+    let config = "[rules]\n\"leankeel.nonStandardAxiom\" = \"deny\"\n[axioms]\n";
+    std::fs::write(
+        dir.join("leankeel.toml"),
+        format!("{config}allow = [\"Assumptions.accepted\"]\n"),
+    )
+    .unwrap();
+    let source = r#"
+namespace Assumptions
+axiom accepted : True
+axiom rejected : True
+end Assumptions
+theorem allowed : True := Assumptions.accepted
+theorem mixed : True ∧ True := ⟨Assumptions.accepted, Assumptions.rejected⟩
+"#;
+    let run = leankeel_in(&dir, &["source", "check-source", "--source", source], "");
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    assert_eq!(rules(&report), ["leankeel.nonStandardAxiom"]);
+    assert_eq!(
+        report["Diagnostics"][0]["Message"],
+        "Declaration 'mixed' depends on disallowed axioms: Assumptions.rejected."
+    );
+
+    std::fs::write(dir.join("leankeel.toml"), format!("{config}allowed = []\n")).unwrap();
+    let run = leankeel_in(&dir, &["source", "check-source", "--source", source], "");
+    assert_eq!(run.code, 254);
+    assert!(run.stderr.contains("unknown field"), "{}", run.stderr);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn an_error_is_denied_and_exits_254() {
     let run = leankeel(&[
@@ -544,6 +746,12 @@ fn rules_are_listed() {
     assert_eq!(rule["LeanOption"], "linter.deprecated");
     assert_eq!(rule["DefaultLevel"], "warn");
     assert_eq!(rule["Fix"], "default");
+    for id in PROOF_HYGIENE_RULES {
+        let rule = listed.iter().find(|r| r["Rule"] == *id).unwrap();
+        assert_eq!(rule["DefaultLevel"], "allow");
+        assert_eq!(rule["Fix"], "none");
+        assert!(rule["LeanOption"].is_null());
+    }
 }
 
 #[test]

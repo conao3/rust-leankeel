@@ -320,6 +320,325 @@ pub(crate) unsafe fn l_model_fixable___closed__0() -> Obj {
     CELL.with(|c| *c.get_or_init(|| v))
 }
 
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_model_disallowedAxioms(mut x_1: Obj, mut x_2: Obj) -> Obj {
+    let mut x_3: Obj = rt::lean_box(0);
+    let mut x_4: Obj = rt::lean_box(0);
+    x_3 = rt::lean_box(0);
+    x_4 = l_List_filterTR_loop___at___00model_disallowedAxioms_spec__1(x_1, x_2, x_3);
+    return x_4;
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_List_filterTR_loop___at___00model_disallowedAxioms_spec__1(
+    mut x_1: Obj,
+    mut x_2: Obj,
+    mut x_3: Obj,
+) -> Obj {
+    let mut x_4: Obj = rt::lean_box(0);
+    let mut x_5: Obj = rt::lean_box(0);
+    let mut x_6: Obj = rt::lean_box(0);
+    let mut x_8: Obj = rt::lean_box(0);
+    let mut x_9: u8 = 0;
+    let mut x_10: u8 = 0;
+    let mut x_12: Obj = rt::lean_box(0);
+    let mut x_13: Obj = rt::lean_box(0);
+    let mut x_14: Obj = rt::lean_box(0);
+    let mut x_15: Obj = rt::lean_box(0);
+    let mut x_16: u8 = 0;
+    let mut __blk: u32 = 0;
+    'body: loop {
+        match __blk {
+            0 => match rt::lean_obj_tag(x_2) {
+                0 => {
+                    x_4 = l_List_reverse___redArg(x_3);
+                    return x_4;
+                }
+                1 => {
+                    x_5 = rt::lean_ctor_get(x_2, 0);
+                    x_6 = rt::lean_ctor_get(x_2, 1);
+                    x_16 = (!rt::lean_is_exclusive(x_2)) as u8;
+                    match x_16 as u32 {
+                        0 => {
+                            {
+                                let t_0 = x_2;
+                                let t_1 = x_16;
+                                x_8 = t_0;
+                                x_9 = t_1;
+                            }
+                            __blk = 1;
+                            continue 'body;
+                        }
+                        1 => {
+                            rt::lean_inc(x_6);
+                            rt::lean_inc(x_5);
+                            rt::lean_dec(x_2);
+                            {
+                                let t_0 = rt::lean_box(0);
+                                let t_1 = x_16;
+                                x_8 = t_0;
+                                x_9 = t_1;
+                            }
+                            __blk = 1;
+                            continue 'body;
+                        }
+                        _ => rt::lean_internal_panic_unreachable(),
+                    }
+                }
+                _ => rt::lean_internal_panic_unreachable(),
+            },
+            1 => {
+                x_10 = l_List_elem___at___00model_disallowedAxioms_spec__0(x_5, x_1);
+                match x_10 as u32 {
+                    0 => match x_9 as u32 {
+                        0 => {
+                            rt::lean_ctor_set(x_8, 1, x_3);
+                            {
+                                let t_0 = x_8;
+                                x_12 = t_0;
+                            }
+                            __blk = 2;
+                            continue 'body;
+                        }
+                        1 => {
+                            x_14 = rt::lean_alloc_ctor(
+                                1,
+                                2,
+                                0 * core::mem::size_of::<usize>() as u32 + 0,
+                            );
+                            rt::lean_ctor_set(x_14, 0, x_5);
+                            rt::lean_ctor_set(x_14, 1, x_3);
+                            {
+                                let t_0 = x_14;
+                                x_12 = t_0;
+                            }
+                            __blk = 2;
+                            continue 'body;
+                        }
+                        _ => rt::lean_internal_panic_unreachable(),
+                    },
+                    1 => {
+                        rt::lean_del_object(x_8);
+                        rt::lean_dec(x_5);
+                        {
+                            let t_0 = x_1;
+                            let t_1 = x_6;
+                            let t_2 = x_3;
+                            x_1 = t_0;
+                            x_2 = t_1;
+                            x_3 = t_2;
+                        }
+                        __blk = 0;
+                        continue 'body;
+                    }
+                    _ => rt::lean_internal_panic_unreachable(),
+                }
+            }
+            2 => {
+                {
+                    let t_0 = x_1;
+                    let t_1 = x_6;
+                    let t_2 = x_12;
+                    x_1 = t_0;
+                    x_2 = t_1;
+                    x_3 = t_2;
+                }
+                __blk = 0;
+                continue 'body;
+            }
+            _ => rt::lean_internal_panic_unreachable(),
+        }
+    }
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_List_reverse___redArg(mut x_1: Obj) -> Obj {
+    let mut x_2: Obj = rt::lean_box(0);
+    let mut x_3: Obj = rt::lean_box(0);
+    x_2 = rt::lean_box(0);
+    x_3 = l_List_reverseAux___redArg(x_1, x_2);
+    return x_3;
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_List_reverseAux___redArg(mut x_1: Obj, mut x_2: Obj) -> Obj {
+    let mut x_3: Obj = rt::lean_box(0);
+    let mut x_4: Obj = rt::lean_box(0);
+    let mut x_6: Obj = rt::lean_box(0);
+    let mut x_7: u8 = 0;
+    let mut x_9: Obj = rt::lean_box(0);
+    let mut x_10: Obj = rt::lean_box(0);
+    let mut x_11: Obj = rt::lean_box(0);
+    let mut x_12: u8 = 0;
+    let mut __blk: u32 = 0;
+    'body: loop {
+        match __blk {
+            0 => match rt::lean_obj_tag(x_1) {
+                0 => {
+                    return x_2;
+                }
+                1 => {
+                    x_3 = rt::lean_ctor_get(x_1, 0);
+                    x_4 = rt::lean_ctor_get(x_1, 1);
+                    x_12 = (!rt::lean_is_exclusive(x_1)) as u8;
+                    match x_12 as u32 {
+                        0 => {
+                            {
+                                let t_0 = x_1;
+                                let t_1 = x_12;
+                                x_6 = t_0;
+                                x_7 = t_1;
+                            }
+                            __blk = 1;
+                            continue 'body;
+                        }
+                        1 => {
+                            rt::lean_inc(x_4);
+                            rt::lean_inc(x_3);
+                            rt::lean_dec(x_1);
+                            {
+                                let t_0 = rt::lean_box(0);
+                                let t_1 = x_12;
+                                x_6 = t_0;
+                                x_7 = t_1;
+                            }
+                            __blk = 1;
+                            continue 'body;
+                        }
+                        _ => rt::lean_internal_panic_unreachable(),
+                    }
+                }
+                _ => rt::lean_internal_panic_unreachable(),
+            },
+            1 => match x_7 as u32 {
+                0 => {
+                    rt::lean_ctor_set(x_6, 1, x_2);
+                    {
+                        let t_0 = x_6;
+                        x_9 = t_0;
+                    }
+                    __blk = 2;
+                    continue 'body;
+                }
+                1 => {
+                    x_11 = rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
+                    rt::lean_ctor_set(x_11, 0, x_3);
+                    rt::lean_ctor_set(x_11, 1, x_2);
+                    {
+                        let t_0 = x_11;
+                        x_9 = t_0;
+                    }
+                    __blk = 2;
+                    continue 'body;
+                }
+                _ => rt::lean_internal_panic_unreachable(),
+            },
+            2 => {
+                {
+                    let t_0 = x_4;
+                    let t_1 = x_9;
+                    x_1 = t_0;
+                    x_2 = t_1;
+                }
+                __blk = 0;
+                continue 'body;
+            }
+            _ => rt::lean_internal_panic_unreachable(),
+        }
+    }
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_List_elem___at___00model_disallowedAxioms_spec__0(
+    mut x_1: Obj,
+    mut x_2: Obj,
+) -> u8 {
+    let mut x_3: u8 = 0;
+    let mut x_4: Obj = rt::lean_box(0);
+    let mut x_5: Obj = rt::lean_box(0);
+    let mut x_6: u8 = 0;
+    let mut x_7: u8 = 0;
+    let mut __blk: u32 = 0;
+    'body: loop {
+        match __blk {
+            0 => match rt::lean_obj_tag(x_2) {
+                0 => {
+                    x_3 = 0u8;
+                    return x_3;
+                }
+                1 => {
+                    x_4 = rt::lean_ctor_get(x_2, 0);
+                    x_5 = rt::lean_ctor_get(x_2, 1);
+                    x_6 = rt::lean_string_dec_eq(x_1, x_4);
+                    match x_6 as u32 {
+                        0 => {
+                            {
+                                let t_0 = x_1;
+                                let t_1 = x_5;
+                                x_1 = t_0;
+                                x_2 = t_1;
+                            }
+                            __blk = 0;
+                            continue 'body;
+                        }
+                        1 => {
+                            return x_6;
+                        }
+                        _ => rt::lean_internal_panic_unreachable(),
+                    }
+                }
+                _ => rt::lean_internal_panic_unreachable(),
+            },
+            _ => rt::lean_internal_panic_unreachable(),
+        }
+    }
+}
+
 #[doc = "Lean type `model.Level` (module `LeanRustGen.Embed.leankeel.h016defdf85b98ea9.model`)."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Level {
@@ -450,6 +769,20 @@ pub fn fixable(level: Level, selected: bool) -> bool {
     }
 }
 
+#[doc = "Lean: `model.disallowedAxioms : List String → List String → List String` (module `LeanRustGen.Embed.leankeel.h016defdf85b98ea9.model`)."]
+#[::leanfran::exported("model.disallowedAxioms")]
+pub fn disallowed_axioms(allowed: Vec<String>, used: Vec<String>) -> Vec<String> {
+    unsafe {
+        let __a0: Obj = rt::list_to_lean(allowed, |v0| rt::ToLean::to_lean(v0));
+        let __a1: Obj = rt::list_to_lean(used, |v0| rt::ToLean::to_lean(v0));
+        let __r: Obj = l_model_disallowedAxioms(__a0, __a1);
+        rt::lean_dec(__a0);
+        let __v = rt::list_from_lean(__r, |v0| <String as rt::FromLean>::from_lean(v0));
+        rt::lean_dec(__r);
+        __v
+    }
+}
+
 #[doc = "Lean: `model.configured : String → List (String × model.Level) → Option model.Level` (module `LeanRustGen.Embed.leankeel.h016defdf85b98ea9.model`)."]
 #[::leanfran::exported("model.configured")]
 pub fn configured(rule: impl AsRef<str>, arg1: Vec<(String, Level)>) -> Option<Level> {
@@ -527,6 +860,19 @@ pub mod lean {
             rt::Lean::from_owned(rt::lean_box(__r as usize))
         }
     }
+    #[doc = "`disallowed_axioms` on handles. Lean: `model.disallowedAxioms : List String → List String → List String` (module `LeanRustGen.Embed.leankeel.h016defdf85b98ea9.model`)."]
+    pub fn disallowed_axioms(
+        allowed: impl rt::IntoLean<rt::List<String>>,
+        used: impl rt::IntoLean<rt::List<String>>,
+    ) -> rt::Lean<rt::List<String>> {
+        unsafe {
+            let __a0: Obj = rt::IntoLean::<rt::List<String>>::into_obj(allowed);
+            let __a1: Obj = rt::IntoLean::<rt::List<String>>::into_obj(used);
+            let __r: Obj = l_model_disallowedAxioms(__a0, __a1);
+            rt::lean_dec(__a0);
+            rt::Lean::from_owned(__r)
+        }
+    }
     #[doc = "`configured` on handles. Lean: `model.configured : String → List (String × model.Level) → Option model.Level` (module `LeanRustGen.Embed.leankeel.h016defdf85b98ea9.model`)."]
     pub fn configured(
         rule: impl rt::IntoLean<String>,
@@ -597,6 +943,19 @@ pub mod local {
             };
             let __r: u8 = l_model_fixable(__a0, __a1);
             rt::Local::from_owned(rt::lean_box(__r as usize))
+        }
+    }
+    #[doc = "`disallowed_axioms` on handles. Lean: `model.disallowedAxioms : List String → List String → List String` (module `LeanRustGen.Embed.leankeel.h016defdf85b98ea9.model`)."]
+    pub fn disallowed_axioms(
+        allowed: impl rt::IntoLean<rt::List<String>>,
+        used: impl rt::IntoLean<rt::List<String>>,
+    ) -> rt::Local<rt::List<String>> {
+        unsafe {
+            let __a0: Obj = rt::IntoLean::<rt::List<String>>::into_obj(allowed);
+            let __a1: Obj = rt::IntoLean::<rt::List<String>>::into_obj(used);
+            let __r: Obj = l_model_disallowedAxioms(__a0, __a1);
+            rt::lean_dec(__a0);
+            rt::Local::from_owned(__r)
         }
     }
     #[doc = "`configured` on handles. Lean: `model.configured : String → List (String × model.Level) → Option model.Level` (module `LeanRustGen.Embed.leankeel.h016defdf85b98ea9.model`)."]
