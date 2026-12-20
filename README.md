@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="Leankeel: lint Lean 4 source and apply the fixes Lean itself suggests" width="880">
+  <img src="docs/assets/banner.png" alt="leankeel: lint Lean 4 source and apply the fixes Lean itself suggests" width="880">
 </p>
 
 <p align="center"><strong>A Lean 4 linter that applies the fixes Lean itself suggests and keeps only the ones re-elaboration confirms</strong></p>
@@ -24,11 +24,11 @@
   <a href="#development">Development</a>
 </p>
 
-# Leankeel
+# leankeel
 
-Leankeel lints Lean 4 source and applies the fixes that Lean itself suggests. Lean and its
+leankeel lints Lean 4 source and applies the fixes that Lean itself suggests. Lean and its
 linters tell you what to change: an unused variable comes with `_y`, a deprecated name with
-its replacement, an unused simp argument with the shorter argument list. Leankeel collects
+its replacement, an unused simp argument with the shorter argument list. leankeel collects
 those suggestions and applies them from the command line. After every change it re-elaborates
 the file, and it keeps the change only when the file has fewer diagnostics and no new one.
 
@@ -51,7 +51,7 @@ example (xs : List Nat) : xs ++ [] = xs := by
   simp [List.append_nil]
 ```
 
-You can find the sample in `tests/fixtures/Sample.lean`. Leankeel targets Lean 4.35.0.
+You can find the sample in `tests/fixtures/Sample.lean`. leankeel targets Lean 4.35.0.
 
 The name pairs `Lean` with `keel`, a 4-letter sailing-ship term, matching the naming pattern of
 its sibling Rust tools for Lean 4 ([Leansail](https://github.com/conao3/rust-leansail) and
@@ -64,7 +64,7 @@ nix run github:conao3/rust-leankeel -- source check-source --file Sample.lean
 ```
 
 `nix build` produces `result/bin/leankeel` together with the Lean adapter it calls. The package
-brings its own `lake` and `lean`. Leankeel elaborates a file inside a Lake project with that
+brings its own `lake` and `lean`. leankeel elaborates a file inside a Lake project with that
 project's imports and `leanOptions`.
 
 ## Commands
@@ -81,7 +81,7 @@ The input is one of:
 
 - `--file PATH`: a Lean file.
 - `--source TEXT`: literal source, or `file://PATH`; `file:///dev/stdin` reads standard input.
-- `--paths PATH...`: files and directories. Leankeel searches directories for `.lean` files and
+- `--paths PATH...`: files and directories. leankeel searches directories for `.lean` files and
   skips symbolic links and names that start with `.`. Overlapping inputs are processed once,
   using the first path found. A path error is reported without skipping the other inputs.
 
@@ -124,7 +124,7 @@ Reports every diagnostic whose level is `warn` or `deny`.
 `Line` is 1-based and `Column` is a 0-based count of code points, as Lean prints them. `Offset`
 is a UTF-8 byte offset. With `--file` the object also has `Path`; with `--paths` the result is
 `{"Files": [...], "Summary": {...}}` with one such object per file, or `{"Path", "Error"}` for a
-file that Leankeel couldn't process.
+file that leankeel couldn't process.
 
 `--output text` prints one `path:line:column: level [rule] message` line per diagnostic.
 
@@ -139,8 +139,8 @@ Use `--check` in CI to exit 254 when a verified fix would change any input. It p
 normal fix report without writing source files and cannot be combined with `--write`. Rejected
 suggestions alone do not fail the check.
 
-`--rules` selects the rules to fix. Without it, Leankeel uses `fix.rules` in `leankeel.toml`,
-and without that, the rules that `rule list-rules` marks `default`. Leankeel doesn't fix a
+`--rules` selects the rules to fix. Without it, leankeel uses `fix.rules` in `leankeel.toml`,
+and without that, the rules that `rule list-rules` marks `default`. leankeel doesn't fix a
 diagnostic whose level is `allow`.
 
 ### Exit status
@@ -149,13 +149,13 @@ diagnostic whose level is `allow`.
 | --- | --- |
 | 0 | No diagnostic is denied. |
 | 252 | The command line is malformed. |
-| 254 | A diagnostic is denied, Leankeel couldn't read or elaborate an input, or `--check` found a verified change. |
-| 255 | Leankeel itself failed. |
+| 254 | A diagnostic is denied, leankeel couldn't read or elaborate an input, or `--check` found a verified change. |
+| 255 | leankeel itself failed. |
 
 ## Rules
 
 A rule is the kind that Lean attaches to a message, so a linter from any library is a rule
-without Leankeel knowing it: `linter.unusedVariables`, `linter.missingDocs`, and whatever a
+without leankeel knowing it: `linter.unusedVariables`, `linter.missingDocs`, and whatever a
 project's own linters emit. Messages without a kind are `lean.error`, `lean.warning` and
 `lean.info`; an informational message that carries a suggestion (`simp?`, `exact?`) is
 `lean.tryThis`.
@@ -230,15 +230,15 @@ An empty list disallows every axiom dependency.
 
 ## How a fix is verified
 
-1. Leankeel elaborates the file and reads the suggestions that Lean embeds in each message.
+1. leankeel elaborates the file and reads the suggestions that Lean embeds in each message.
 2. It applies the selected suggestions that don't overlap, in source order, and elaborates the
    result.
 3. The result is kept when it has fewer diagnostics than before and every diagnostic it has was
-   already present. Leankeel compares diagnostics by rule, severity and message text, without
+   already present. leankeel compares diagnostics by rule, severity and message text, without
    the text of the suggestion.
-4. When the batch fails, Leankeel tries each fix alone. It reports a fix that fails alone under
+4. When the batch fails, leankeel tries each fix alone. It reports a fix that fails alone under
    `Rejected` and doesn't try it again.
-5. The steps repeat until no selected fix is left, so Leankeel applies overlapping fixes, such
+5. The steps repeat until no selected fix is left, so leankeel applies overlapping fixes, such
    as two unused arguments of one `simp`, one round after another.
 
 Verification covers the file being fixed. A fix that renames a binder of a declaration, such as
@@ -263,7 +263,7 @@ into Rust by [leanfran](https://github.com/conao3/lean-leanfran):
 
 ## Related tools
 
-Leankeel reports messages from Lean, imported libraries, and the project's own linters during
+leankeel reports messages from Lean, imported libraries, and the project's own linters during
 elaboration. Its opt-in proof-hygiene rules use Lean's elaborated environment. Run
 `#lint`, `runLinter`, Lake's environment and text linters, and `lake shake` through their
 own commands.
@@ -273,13 +273,13 @@ own commands.
 | Lean 4.35 and Lake | The linters, `lake lint` with the built-in environment and text linters, `lake lint --record-exceptions` to silence existing warnings in place, and `lake shake --fix` for imports. |
 | Batteries and Mathlib | Environment linters (`#lint`, `runLinter`), syntax linters and the text-based style linter. Mathlib's `scripts/fix_deprecations.py` and `scripts/fix_unused_simp_args.py` rewrite sources from the warning text of a build log. |
 | [lean-fmt](https://github.com/jcreinhold/lean-fmt) | A formatter and linter with its own rule set, rule codes, configuration, JSON and SARIF output, and `check --fix` for its rules. |
-| Leankeel | Applies the edit that Lean computed for a message, with the range and replacement taken from the message itself, for every linter that attaches a suggestion, and keeps the edit only when re-elaboration confirms it. |
+| leankeel | Applies the edit that Lean computed for a message, with the range and replacement taken from the message itself, for every linter that attaches a suggestion, and keeps the edit only when re-elaboration confirms it. |
 
 ## Mathlib measurement
 
-`scripts/mathlib/` measures how many of the fixes that Lean suggests across Mathlib Leankeel
+`scripts/mathlib/` measures how many of the fixes that Lean suggests across Mathlib leankeel
 applies. It pins Mathlib v4.35.0 (`56a005855ea17e0b0958f73ec801ae140b0a1679`), whose toolchain
-is Leankeel's, fetches the upstream build cache with `lake exe cache get` instead of building
+is leankeel's, fetches the upstream build cache with `lake exe cache get` instead of building
 Mathlib, and runs `leankeel source fix-source` without `--write` on every `Mathlib/**/*.lean`
 file with the default fix rules and `lean.tryThis`, under the options Mathlib builds with.
 
@@ -296,11 +296,11 @@ Mathlib keeps its build free of warnings, so under its own options there is noth
 adds `linter.unusedVariables.analyzeTactics`, which Lean leaves off by default and which also
 reports variables that are unused in tactic proofs.
 
-On v4.35.0 the first finds no diagnostic in 8624 files; with the second, Leankeel applies 2152
+On v4.35.0 the first finds no diagnostic in 8624 files; with the second, leankeel applies 2152
 of 2198 fixes (97.91%) in 1007 files and rejects 46 whose edit leaves a new diagnostic or as many.
 
 `setup.sh` needs `elan`, `git` and `cargo`; `measure.sh` needs `jq`, `bc` and `timeout`, reads
-`JOBS` for its parallelism and `CONFIG` for a Leankeel configuration, and takes a shard index and
+`JOBS` for its parallelism and `CONFIG` for a leankeel configuration, and takes a shard index and
 count to measure every Nth file. Each `files.jsonl` has one record per file: `Path`, `Exit`,
 `Seconds`, then either `Error` or the `Summary` of `fix-source`, the diagnostics left after fixing
 by rule and level, and the `Applied` and `Rejected` fixes. `summary.json` and `summary.md` total
