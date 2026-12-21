@@ -22,7 +22,7 @@
         let
           adapter = pkgs.stdenv.mkDerivation {
             pname = "leankeel-adapter";
-            version = "0.1.0";
+            version = "0.1.1";
             src = ./native;
             nativeBuildInputs = [
               pkgs.lean4
@@ -39,7 +39,7 @@
           packages.adapter = adapter;
           packages.default = pkgs.rustPlatform.buildRustPackage {
             pname = "leankeel";
-            version = "0.1.0";
+            version = "0.1.1";
             src = pkgs.lib.cleanSource ./.;
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.makeWrapper ];

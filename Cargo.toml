@@ -1,6 +1,6 @@
 [package]
 name = "leankeel"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A linter for Lean 4 that applies Lean's own suggested fixes and verifies every change"
 license = "Apache-2.0"
