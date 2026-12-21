@@ -57,6 +57,24 @@ The name pairs `Lean` with `keel`, a 4-letter sailing-ship term, matching the na
 its sibling Rust tools for Lean 4 ([Leansail](https://github.com/conao3/rust-leansail) and
 [Leanwake](https://github.com/conao3/rust-leanwake)).
 
+## Installation
+
+Install the Rust CLI from crates.io with Cargo.
+
+```sh
+cargo install leankeel
+```
+
+The CLI also needs the native Lean adapter. From a matching
+checkout of this repository with Lean and Lake 4.35.0 on your PATH, run
+
+```sh
+make -C native build
+export LEANKEEL_ADAPTER="$PWD/native/.lake/build/bin/leankeel-adapter"
+```
+
+The Nix package includes the native adapter and Lean toolchain.
+
 ## Run
 
 ```console
@@ -324,6 +342,15 @@ The `audit/` Lake package runs [leanassay](https://github.com/conao3/lean-leanas
 on all eight generated functions called by Rust. Run `nix develop --command make audit`
 after changing a generated function or a theorem: it fails on theorem coverage
 gaps, unrefuted mutations that change the output, and vacuous hypotheses.
+
+## Release
+
+Maintainers can publish a patch release from `master` with the following command.
+Use `minor` or `major` for a larger version bump.
+
+```sh
+gh workflow run release.yml --repo conao3/rust-leankeel --ref master -f version_bump=patch
+```
 
 ## License
 

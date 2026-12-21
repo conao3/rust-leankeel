@@ -114,3 +114,12 @@ fails when they differ from what the build generates.
 - `nix develop --command make audit`: the mutation audit of the theorems.
 - `nix build`: the package with the adapter; its check phase runs the same tests.
 - `result/bin/leankeel source check-source --file <file>` exercises the installed binary.
+
+## Release
+
+Maintainers can publish a patch release from `master` with the following command.
+Use `minor` or `major` for a larger version bump.
+
+```sh
+gh workflow run release.yml --repo conao3/rust-leankeel --ref master -f version_bump=patch
+```

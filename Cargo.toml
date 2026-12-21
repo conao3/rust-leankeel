@@ -5,7 +5,8 @@ edition = "2024"
 description = "A linter for Lean 4 that applies Lean's own suggested fixes and verifies every change"
 license = "Apache-2.0"
 repository = "https://github.com/conao3/rust-leankeel"
-publish = false
+readme = "README.md"
+exclude = ["/docs", "/results"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
