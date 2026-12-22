@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 pub static DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn trace(message: impl FnOnce() -> String) {
+    use std::io::Write;
     if DEBUG.load(std::sync::atomic::Ordering::Relaxed) {
-        eprintln!("leankeel: {}", message());
+        let _ = writeln!(std::io::stderr(), "leankeel: {}", message());
     }
 }
 

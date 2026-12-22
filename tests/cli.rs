@@ -1250,5 +1250,286 @@ fn write_atomic_preserves_permissions_symlinks_and_detects_concurrent_edits() {
         std::fs::metadata(&batch_file).unwrap().permissions().mode() & 0o777,
         0o640
     );
+
+    // Read-only parent directory fails cleanly with 254 and leaves target file intact.
+    let ro_dir = dir.join("readonly");
+    std::fs::create_dir(&ro_dir).unwrap();
+    let ro_file = ro_dir.join("Protected.lean");
+    std::fs::write(&ro_file, UNUSED_VARIABLE).unwrap();
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let noop_fix_adapter = write_fake_adapter(
+        &dir,
+        "ro-fix.sh",
+        "req=$(cat)\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14},\"Message\":\"unused\",\"Text\":\"unused\",\"Fixes\":[{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[]}'\nfi",
+    );
+    let run = leankeel_with_adapter(
+        &dir,
+        &noop_fix_adapter,
+        &[
+            "source",
+            "fix-source",
+            "--file",
+            "readonly/Protected.lean",
+            "--write",
+        ],
+    );
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(std::fs::read_to_string(&ro_file).unwrap(), UNUSED_VARIABLE);
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn invalid_project_dir_exits_254_and_missing_adapter_explains_setup() {
+    let dir = workspace("project-dir");
+    let file = dir.join("Sample.lean");
+    std::fs::write(&file, "def a : Nat := 1\n").unwrap();
+
+    let missing_proj = dir.join("no-such-project");
+    let run = leankeel_in(
+        &dir,
+        &[
+            "source",
+            "check-source",
+            "--file",
+            "Sample.lean",
+            "--project-dir",
+            missing_proj.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        run.stderr.contains("no-such-project"),
+        "expected path in stderr: {}",
+        run.stderr
+    );
+
+    // Passing a regular file instead of a directory to --project-dir also exits 254.
+    let run = leankeel_in(
+        &dir,
+        &[
+            "source",
+            "check-source",
+            "--file",
+            "Sample.lean",
+            "--project-dir",
+            file.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        run.stderr.contains("Sample.lean") && run.stderr.contains("not a directory"),
+        "unexpected stderr: {}",
+        run.stderr
+    );
+
+    // Unset LEANKEEL_ADAPTER exits 255 and tells the user how to build/configure it.
+    let output = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+        .args(["source", "check-source", "--source", "def a : Nat := 1\n"])
+        .current_dir(&dir)
+        .env("HOME", std::env::temp_dir())
+        .env_remove("LEANKEEL_ADAPTER")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(255));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("LEANKEEL_ADAPTER"), "{stderr}");
+    assert!(stderr.contains("make -C native build"), "{stderr}");
+    assert!(stderr.contains("Nix"), "{stderr}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn invalid_config_with_paths_is_reported_once() {
+    let dir = workspace("config-cache");
+    std::fs::write(dir.join("A.lean"), "def a : Nat := 1\n").unwrap();
+    std::fs::write(dir.join("B.lean"), "def b : Nat := 2\n").unwrap();
+    let bad_cfg = dir.join("bad.toml");
+    std::fs::write(&bad_cfg, "[unknown_section]\nx = 1\n").unwrap();
+
+    let run = leankeel_in(
+        &dir,
+        &[
+            "source",
+            "check-source",
+            "--config",
+            "bad.toml",
+            "--paths",
+            "A.lean",
+            "B.lean",
+        ],
+        "",
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(
+        run.stderr.matches("bad.toml").count(),
+        1,
+        "expected error once on stderr: {}",
+        run.stderr
+    );
+
+    // Auto-discovered broken leankeel.toml across multiple files is also reported once on stderr.
+    std::fs::write(dir.join("leankeel.toml"), "[unknown_section]\nx = 1\n").unwrap();
+    let run = leankeel_in(
+        &dir,
+        &["source", "check-source", "--paths", "A.lean", "B.lean"],
+        "",
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(
+        run.stderr.matches("leankeel.toml").count(),
+        1,
+        "expected auto-discovered config error once on stderr: {}",
+        run.stderr
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn flag_overrides_conflicts_and_broken_pipe_follow_cli_contract() {
+    // 1. BrokenPipe on stdout exits 0 without panicking (no exit code 101).
+    for args in [
+        &["--output", "table", "rule", "list-rules"][..],
+        &["--output", "json", "rule", "list-rules"][..],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+        assert!(!stderr.contains("panicked"), "stderr: {stderr}");
+    }
+
+    // 2. Boolean flag pairs (--write/--no-write, --check/--no-check) use effective values.
+    let dir = workspace("flags");
+    let file = dir.join("Sample.lean");
+    std::fs::write(&file, UNUSED_VARIABLE).unwrap();
+    let quick_adapter = write_fake_adapter(
+        &dir,
+        "quick-fix.sh",
+        "req=$(cat)\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14},\"Message\":\"unused\",\"Text\":\"unused\",\"Fixes\":[{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[]}'\nfi",
+    );
+
+    // --write --no-write --check resolves to check=true, write=false (allowed, exits 254 on change).
+    let run = leankeel_with_adapter(
+        &dir,
+        &quick_adapter,
+        &[
+            "source",
+            "fix-source",
+            "--file",
+            "Sample.lean",
+            "--write",
+            "--no-write",
+            "--check",
+        ],
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), UNUSED_VARIABLE);
+
+    // --check --no-check --write resolves to check=false, write=true (allowed, writes fix).
+    let run = leankeel_with_adapter(
+        &dir,
+        &quick_adapter,
+        &[
+            "source",
+            "fix-source",
+            "--file",
+            "Sample.lean",
+            "--check",
+            "--no-check",
+            "--write",
+        ],
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("(x _y : Nat)")
+    );
+
+    // Effective conflicts still exit 252.
+    let run = leankeel_with_adapter(
+        &dir,
+        &quick_adapter,
+        &[
+            "source",
+            "fix-source",
+            "--file",
+            "Sample.lean",
+            "--write",
+            "--check",
+        ],
+    );
+    assert_eq!(run.code, 252, "{}\n{}", run.stdout, run.stderr);
+
+    let run = leankeel_with_adapter(
+        &dir,
+        &quick_adapter,
+        &[
+            "source",
+            "fix-source",
+            "--source",
+            UNUSED_VARIABLE,
+            "--write",
+        ],
+    );
+    assert_eq!(run.code, 252, "{}\n{}", run.stdout, run.stderr);
+
+    // --source with --write --no-write is allowed (effective write is false).
+    let run = leankeel_with_adapter(
+        &dir,
+        &quick_adapter,
+        &[
+            "source",
+            "fix-source",
+            "--source",
+            UNUSED_VARIABLE,
+            "--write",
+            "--no-write",
+        ],
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+
+    // Also check BrokenPipe on `fix-source --output text` (raw write_stdout path).
+    let mut child = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+        .args([
+            "--output",
+            "text",
+            "source",
+            "fix-source",
+            "--source",
+            UNUSED_VARIABLE,
+        ])
+        .current_dir(&dir)
+        .env("HOME", std::env::temp_dir())
+        .env("LEANKEEL_ADAPTER", &quick_adapter)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(!stderr.contains("panicked"), "stderr: {stderr}");
+
+    // Help strings include --no-check, --no-write, and --no-debug.
+    let help = leankeel(&["source", "fix-source", "--help"]);
+    assert_eq!(help.code, 0);
+    assert!(help.stdout.contains("--no-check"), "{}", help.stdout);
+    assert!(help.stdout.contains("--no-write"), "{}", help.stdout);
+    assert!(help.stdout.contains("--no-debug"), "{}", help.stdout);
+
     std::fs::remove_dir_all(dir).unwrap();
 }

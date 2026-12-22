@@ -121,14 +121,31 @@ fn lake_env(project: &Path) -> Result<Vec<(OsString, OsString)>, Failure> {
     Ok(vars)
 }
 
+pub fn validate_project_dir(project: &Path) -> Result<(), Failure> {
+    let metadata = std::fs::metadata(project)
+        .map_err(|e| Failure::Input(format!("{}: {e}", project.display())))?;
+    if !metadata.is_dir() {
+        return Err(Failure::Input(format!(
+            "{}: not a directory",
+            project.display()
+        )));
+    }
+    Ok(())
+}
+
 impl Adapter {
     pub fn new(
         file: Option<&Path>,
         project: Option<PathBuf>,
         options: Map<String, Value>,
     ) -> Result<Adapter, Failure> {
+        if let Some(project) = &project {
+            validate_project_dir(project)?;
+        }
         let mut program = std::env::var_os("LEANKEEL_ADAPTER").ok_or_else(|| {
-            Failure::Internal("LEANKEEL_ADAPTER must name the leankeel-adapter executable".into())
+            Failure::Internal(
+                "LEANKEEL_ADAPTER is not set; build the adapter with `make -C native build` and set LEANKEEL_ADAPTER to `native/.lake/build/bin/leankeel-adapter`, or run leankeel via the Nix package".into(),
+            )
         })?;
         let program_path = Path::new(&program);
         if !program_path.is_absolute()
