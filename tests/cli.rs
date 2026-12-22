@@ -804,14 +804,26 @@ fn readme_example() {
         run.stdout,
         "Sample.lean:1:17: warn [linter.unusedVariables] Variable name `y` is not explicitly referenced.\nSample.lean:7:39: warn [Lean.Linter.deprecatedAttr] `oldAddComm` has been deprecated: Use `Nat.add_comm` instead\nSample.lean:10:25: warn [linter.unusedSimpArgs] This simp argument is unused: Nat.add_comm\n"
     );
-    let args = ["source", "fix-source", "--file", "Sample.lean", "--write"];
+    let args = [
+        "--output",
+        "table",
+        "source",
+        "fix-source",
+        "--paths",
+        "Sample.lean",
+        "--write",
+    ];
     let run = leankeel_in(&dir, &args, "");
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(run.json()["Summary"]["Applied"], 3);
+    assert_eq!(
+        run.stdout,
+        "Deny\tWarn\tApplied\tRejected\tPath\n0\t0\t3\t0\tSample.lean\n"
+    );
     let fixed = std::fs::read_to_string(dir.join("Sample.lean")).unwrap();
-    assert!(fixed.contains("(x _y : Nat)"));
-    assert!(fixed.contains(":= Nat.add_comm a b\n\nexample (xs"));
-    assert!(fixed.ends_with("  simp [List.append_nil]\n"));
+    assert_eq!(
+        fixed,
+        "def unusedArg (x _y : Nat) : Nat :=\n  x + 1\n\n@[deprecated Nat.add_comm (since := \"2026-01-01\")]\ntheorem oldAddComm (a b : Nat) : a + b = b + a := Nat.add_comm a b\n\nexample (a b : Nat) : a + b = b + a := Nat.add_comm a b\n\nexample (xs : List Nat) : xs ++ [] = xs := by\n  simp [List.append_nil]\n"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1675,6 +1687,243 @@ theorem cleanTheorem (_h : Nonempty OddTree) : True := trivial
     );
     assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
     assert_eq!(run.json()["Diagnostics"], serde_json::json!([]));
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn non_bmp_same_line_offsets_and_default_fix_rules_emit_suggestions() {
+    // Same-line non-BMP characters (𝕏 and 🌊: 4 UTF-8 bytes, 2 UTF-16 code units, 1 scalar each)
+    // before the fixed token, plus all four default fix rules in one Lean invocation.
+    let source = "def «𝕏🌊» (x y : Nat) : Nat := x\n@[deprecated Nat.add_comm (since := \"2026-01-01\")]\ntheorem oldComm (a b : Nat) : a + b = b + a := Nat.add_comm a b\nexample (a b : Nat) : a + b = b + a := oldComm a b\nexample (xs : List Nat) : xs ++ [] = xs := by\n  simp [List.append_nil, Nat.add_comm]\nexample (xs : List Nat) : xs ++ [] = xs := by\n  simpa\n";
+    let report = check(source);
+    let diagnostics = report["Diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 4, "{report}");
+
+    let first = &diagnostics[0];
+    assert_eq!(first["Rule"], "linter.unusedVariables");
+    let expected_offset = source.find("y : Nat").unwrap();
+    assert_eq!(first["Range"]["Start"]["Line"], 1);
+    assert_eq!(first["Range"]["Start"]["Column"], 12);
+    assert_eq!(first["Range"]["Start"]["Offset"], expected_offset);
+    assert_eq!(
+        first["Fixes"][0]["Range"]["Start"]["Offset"],
+        expected_offset
+    );
+    assert_eq!(
+        first["Fixes"][0]["Range"]["End"]["Offset"],
+        expected_offset + 1
+    );
+
+    for expected_rule in [
+        "linter.unusedVariables",
+        "Lean.Linter.deprecatedAttr",
+        "linter.unusedSimpArgs",
+        "linter.unnecessarySimpa",
+    ] {
+        let diag = diagnostics
+            .iter()
+            .find(|d| d["Rule"] == expected_rule)
+            .unwrap_or_else(|| panic!("missing diagnostic for {expected_rule}: {report}"));
+        assert!(
+            !diag["Fixes"].as_array().unwrap().is_empty(),
+            "rule {expected_rule} returned empty Fixes: {diag}"
+        );
+    }
+
+    let fixed = fix(source, &[]);
+    assert_eq!(fixed["Changed"], true);
+    assert_eq!(fixed["Applied"].as_array().unwrap().len(), 4);
+    assert_eq!(fixed["Diagnostics"], serde_json::json!([]));
+    assert!(
+        fixed["Source"]
+            .as_str()
+            .unwrap()
+            .starts_with("def «𝕏🌊» (x _y : Nat) : Nat := x\n")
+    );
+}
+
+#[test]
+fn fake_adapter_failures_and_cli_output_and_traversal_edges() {
+    let dir = workspace("fake-and-cli-edges");
+
+    // 1. rule list-rules with --output text and --output table (no adapter spawn).
+    let text_rules = leankeel(&["--output", "text", "rule", "list-rules"]);
+    assert_eq!(text_rules.code, 0);
+    assert!(!text_rules.stdout.starts_with("Rule\tDefaultLevel\t"));
+    assert!(
+        text_rules
+            .stdout
+            .contains("linter.unusedVariables\twarn\tdefault\tlinter.unusedVariables\t")
+    );
+
+    let table_rules = leankeel(&["--output", "table", "rule", "list-rules"]);
+    assert_eq!(table_rules.code, 0);
+    assert!(
+        table_rules
+            .stdout
+            .starts_with("Rule\tDefaultLevel\tFix\tLeanOption\tSummary\n")
+    );
+    assert_eq!(
+        table_rules.stdout.lines().count(),
+        text_rules.stdout.lines().count() + 1
+    );
+
+    // 2. Fake adapter: non-zero exit status and malformed JSON return exit code 255.
+    let exit_fail = write_fake_adapter(
+        &dir,
+        "exit-fail.sh",
+        "cat >/dev/null\necho 'boom' >&2\nexit 7",
+    );
+    let run = leankeel_with_adapter(
+        &dir,
+        &exit_fail,
+        &["source", "check-source", "--source", "def a : Nat := 1\n"],
+    );
+    assert_eq!(run.code, 255);
+    assert!(run.stderr.contains("boom"), "{}", run.stderr);
+
+    let bad_json = write_fake_adapter(
+        &dir,
+        "bad-json.sh",
+        "cat >/dev/null\nprintf '%s\\n' 'not-json'",
+    );
+    let run = leankeel_with_adapter(
+        &dir,
+        &bad_json,
+        &["source", "check-source", "--source", "def a : Nat := 1\n"],
+    );
+    assert_eq!(run.code, 255);
+    assert!(
+        run.stderr.contains("invalid adapter output"),
+        "{}",
+        run.stderr
+    );
+
+    // 3. Single-input --output table, --source file://PATH, --debug / --no-debug, --no-write.
+    let sample_file = dir.join("Input.lean");
+    std::fs::write(&sample_file, "def f (x y : Nat) : Nat := x\n").unwrap();
+    let warn_adapter = write_fake_adapter(
+        &dir,
+        "warn-adapter.sh",
+        "req=$(cat)\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":9,\"Offset\":9},\"End\":{\"Line\":1,\"Column\":10,\"Offset\":10},\"Message\":\"unused y\",\"Text\":\"unused y\",\"Fixes\":[{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{\"Line\":1,\"Column\":9,\"Offset\":9},\"End\":{\"Line\":1,\"Column\":10,\"Offset\":10}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[]}'\nfi",
+    );
+
+    let file_arg = format!("file://{}", sample_file.display());
+    let table_single = leankeel_with_adapter(
+        &dir,
+        &warn_adapter,
+        &[
+            "--output",
+            "table",
+            "source",
+            "check-source",
+            "--source",
+            &file_arg,
+        ],
+    );
+    assert_eq!(table_single.code, 0, "{}", table_single.stderr);
+    assert_eq!(
+        table_single.stdout,
+        "Level\tRule\tLine\tColumn\tFixes\tMessage\nwarn\tlinter.unusedVariables\t1\t9\t1\tunused y\n"
+    );
+
+    let debug_fix = leankeel_with_adapter(
+        &dir,
+        &warn_adapter,
+        &[
+            "--debug",
+            "source",
+            "fix-source",
+            "--file",
+            "Input.lean",
+            "--no-write",
+        ],
+    );
+    assert_eq!(debug_fix.code, 0);
+    assert!(
+        debug_fix
+            .stderr
+            .contains("leankeel: accepted 1 fixes together"),
+        "{}",
+        debug_fix.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(&sample_file).unwrap(),
+        "def f (x y : Nat) : Nat := x\n"
+    );
+
+    let no_debug_fix = leankeel_with_adapter(
+        &dir,
+        &warn_adapter,
+        &[
+            "--debug",
+            "--no-debug",
+            "source",
+            "fix-source",
+            "--file",
+            "Input.lean",
+            "--no-write",
+        ],
+    );
+    assert_eq!(no_debug_fix.code, 0);
+    assert!(no_debug_fix.stderr.is_empty(), "{}", no_debug_fix.stderr);
+
+    // 4. Empty directory and symlink traversal under --paths with --debug logging.
+    let empty_dir = dir.join("empty");
+    std::fs::create_dir(&empty_dir).unwrap();
+    let empty_run = leankeel_with_adapter(
+        &dir,
+        &warn_adapter,
+        &["--debug", "source", "check-source", "--paths", "empty"],
+    );
+    assert_eq!(empty_run.code, 0);
+    assert_eq!(empty_run.json()["Files"], serde_json::json!([]));
+    assert!(
+        empty_run.stderr.contains("no .lean files found"),
+        "{}",
+        empty_run.stderr
+    );
+
+    let scan_dir = dir.join("scan");
+    std::fs::create_dir(&scan_dir).unwrap();
+    std::os::unix::fs::symlink(&sample_file, scan_dir.join("Symlink.lean")).unwrap();
+    let symlink_run = leankeel_with_adapter(
+        &dir,
+        &warn_adapter,
+        &["--debug", "source", "check-source", "--paths", "scan"],
+    );
+    assert_eq!(symlink_run.code, 0);
+    assert_eq!(symlink_run.json()["Files"], serde_json::json!([]));
+    assert!(
+        symlink_run.stderr.contains("skipping symlink"),
+        "{}",
+        symlink_run.stderr
+    );
+
+    // 5. Negative integers and floats in [lean-options] fail with exit code 254.
+    for bad_opt in ["maxHeartbeats = -1\n", "maxHeartbeats = 1.5\n"] {
+        let cfg = dir.join("bad-opt.toml");
+        std::fs::write(&cfg, format!("[lean-options]\n{bad_opt}")).unwrap();
+        let run = leankeel_with_adapter(
+            &dir,
+            &warn_adapter,
+            &[
+                "source",
+                "check-source",
+                "--config",
+                "bad-opt.toml",
+                "--source",
+                "def a : Nat := 1\n",
+            ],
+        );
+        assert_eq!(run.code, 254, "for {bad_opt}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("lean-options.maxHeartbeats"),
+            "{}",
+            run.stderr
+        );
+    }
 
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -327,6 +327,7 @@ def analyze (request : Request) : IO Json := do
   let options := Elab.async.setIfNotSet options true
   let commandState := Command.mkState env messages options
   let commandState := { commandState with infoState.enabled := true }
+  -- IO.processCommands joins registered Elab.async snapshot tasks before returning state.
   let state ← IO.processCommands inputCtx parserState commandState
   let known := state.commandState.infoState.trees.foldl
     (fun found tree => titles map tree found) #[]

@@ -566,6 +566,7 @@ impl<'a> LineIndex<'a> {
     }
 
     fn resolve(&self, position: Position) -> Position {
+        // Recompute UTF-8 byte offsets from (line, column) because Lean normalizes CRLF to LF in FileMap.
         let (resolved, clamped) = self.resolve_checked(position);
         if clamped {
             trace(|| {

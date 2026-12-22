@@ -13,11 +13,13 @@
 </p>
 
 <p align="center">
+  <a href="#installation">Installation</a> |
   <a href="#run">Run</a> |
   <a href="#commands">Commands</a> |
   <a href="#rules">Rules</a> |
   <a href="#configuration">Configuration</a> |
   <a href="#how-a-fix-is-verified">Verification</a> |
+  <a href="#security">Security</a> |
   <a href="#design">Design</a> |
   <a href="#related-tools">Related tools</a> |
   <a href="#mathlib-measurement">Mathlib measurement</a> |
@@ -26,11 +28,20 @@
 
 # leankeel
 
-leankeel lints Lean 4 source and applies the fixes that Lean itself suggests. Lean and its
-linters tell you what to change: an unused variable comes with `_y`, a deprecated name with
-its replacement, an unused simp argument with the shorter argument list. leankeel collects
-those suggestions and applies them from the command line. After every change it re-elaborates
-the file, and it keeps the change only when the file has fewer diagnostics and no new one.
+Lean 4 and its linters already compute structured fixes inside diagnostics (`_y` for an unused
+variable, the replacement declaration for a deprecated name, a shorter `simp` argument list),
+yet outside an editor there is no safe command-line tool to apply them in batch without hand
+editing or fragile regex scripts that can break proofs.
+
+leankeel runs Lean's elaborator, extracts the structured suggestions attached to diagnostics,
+and applies them in place while keeping only changes that re-elaboration confirms reduce
+diagnostics without introducing new ones:
+
+```sh
+nix run github:conao3/rust-leankeel -- source fix-source --file Sample.lean --write
+```
+
+Before and after on `tests/fixtures/Sample.lean`:
 
 ```console
 $ leankeel --output text source check-source --file Sample.lean
@@ -38,7 +49,25 @@ Sample.lean:1:17: warn [linter.unusedVariables] Variable name `y` is not explici
 Sample.lean:7:39: warn [Lean.Linter.deprecatedAttr] `oldAddComm` has been deprecated: Use `Nat.add_comm` instead
 Sample.lean:10:25: warn [linter.unusedSimpArgs] This simp argument is unused: Nat.add_comm
 
-$ leankeel --output text source fix-source --file Sample.lean --write
+$ leankeel --output table source fix-source --paths Sample.lean --write
+Deny	Warn	Applied	Rejected	Path
+0	0	3	0	Sample.lean
+```
+
+```lean
+-- Before (Sample.lean)
+def unusedArg (x y : Nat) : Nat :=
+  x + 1
+
+@[deprecated Nat.add_comm (since := "2026-01-01")]
+theorem oldAddComm (a b : Nat) : a + b = b + a := Nat.add_comm a b
+
+example (a b : Nat) : a + b = b + a := oldAddComm a b
+
+example (xs : List Nat) : xs ++ [] = xs := by
+  simp [List.append_nil, Nat.add_comm]
+
+-- After (Sample.lean)
 def unusedArg (x _y : Nat) : Nat :=
   x + 1
 
@@ -51,10 +80,11 @@ example (xs : List Nat) : xs ++ [] = xs := by
   simp [List.append_nil]
 ```
 
-You can find the sample in `tests/fixtures/Sample.lean`. leankeel targets Lean 4.35.0.
+leankeel targets Lean 4.35.0.
 
 The name pairs `Lean` with `keel`, a 4-letter sailing-ship term, matching the naming pattern of
-its sibling Rust tools for Lean 4 ([Leansail](https://github.com/conao3/rust-leansail) and
+its sibling Rust tools for Lean 4 ([Leansail](https://github.com/conao3/rust-leansail),
+[Leanwisp](https://github.com/conao3/rust-leanwisp), and
 [Leanwake](https://github.com/conao3/rust-leanwake)).
 
 ## Installation
@@ -90,9 +120,9 @@ project's imports and `leanOptions`.
 The command line follows the AWS CLI grammar: named parameters only, JSON by default.
 
 ```text
-leankeel [--output json|text|table] [--debug] source check-source <input>
-leankeel [--output json|text|table] [--debug] source fix-source <input> [--write | --check] [--rules RULE...]
-leankeel [--output json|text|table] rule list-rules
+leankeel [--output json|text|table] [--debug | --no-debug] source check-source <input>
+leankeel [--output json|text|table] [--debug | --no-debug] source fix-source <input> [--write | --no-write] [--check | --no-check] [--rules RULE...]
+leankeel [--output json|text|table] [--debug | --no-debug] rule list-rules
 ```
 
 The input is one of:
@@ -144,14 +174,34 @@ is a UTF-8 byte offset. With `--file` the object also has `Path`; with `--paths`
 `{"Files": [...], "Summary": {...}}` with one such object per file, or `{"Path", "Error"}` for a
 file that leankeel couldn't process.
 
-`--output text` prints one `path:line:column: level [rule] message` line per diagnostic.
+Output formats for `check-source`:
+
+- `--output json` (default): the JSON object above for `--file` or `--source`, or
+  `{"Files": [...], "Summary": {...}}` for `--paths`.
+- `--output text`: prints one `path:line:column: level [rule] message` line per diagnostic to
+  standard output (`<input>` is used for `--source`).
+- `--output table`: for `--file` or `--source`, prints a tab-separated diagnostic table with
+  header `Level\tRule\tLine\tColumn\tFixes\tMessage`; for `--paths`, prints a per-file summary
+  table with header `Deny\tWarn\tApplied\tRejected\tPath`.
 
 ### fix-source
 
 Applies the first fix of every diagnostic whose rule is selected, then reports what remains.
 The JSON adds `Changed`, `Applied`, `Rejected` and, for `--file` and `--source`, the fixed
-`Source`. `--write` writes changed files back. `--output text` prints the fixed source for
-`--file` and `--source`.
+`Source`. `--write` atomically writes changed files back (refusing to overwrite if the file
+changed on disk during analysis).
+
+Output formats for `fix-source`:
+
+- `--output json` (default): includes `Changed`, `Applied`, `Rejected`, `Diagnostics`, and
+  `Summary` (plus `Source` for `--file` and `--source`, or `Files` for `--paths`).
+- `--output text`: for `--file` and `--source`, writes the fixed source text to standard output
+  and prints any remaining `path:line:column: level [rule] message` diagnostics to standard
+  error; for `--paths`, prints remaining diagnostics across all processed files to standard
+  output.
+- `--output table`: uses the same column layouts as `check-source`:
+  `Level\tRule\tLine\tColumn\tFixes\tMessage` for `--file` or `--source` (remaining diagnostics),
+  and `Deny\tWarn\tApplied\tRejected\tPath` for `--paths`.
 
 Use `--check` in CI to exit 254 when a verified fix would change any input. It prints the
 normal fix report without writing source files and cannot be combined with `--write`. Rejected
@@ -167,7 +217,7 @@ diagnostic whose level is `allow`.
 | --- | --- |
 | 0 | No diagnostic is denied. |
 | 252 | The command line is malformed. |
-| 254 | A diagnostic is denied, leankeel couldn't read or elaborate an input, or `--check` found a verified change. |
+| 254 | A diagnostic is denied, leankeel couldn't read or elaborate an input, a target file changed on disk during `--write`, or `--check` found a verified change. |
 | 255 | leankeel itself failed. |
 
 ## Rules
@@ -180,7 +230,8 @@ project's own linters emit. Messages without a kind are `lean.error`, `lean.warn
 
 Errors are always `deny`. A warning is `warn` and an informational message is `allow` unless
 `leankeel.toml` says otherwise. `leankeel rule list-rules` prints the rules that have a
-built-in default.
+built-in default (`--output table` adds the `Rule\tDefaultLevel\tFix\tLeanOption\tSummary`
+header; `--output text` prints the tab-separated rows without a header).
 
 | Rule | Lean option | Level | Fix |
 | --- | --- | --- | --- |
@@ -248,34 +299,55 @@ An empty list disallows every axiom dependency.
 
 ## How a fix is verified
 
-1. leankeel elaborates the file and reads the suggestions that Lean embeds in each message.
+1. leankeel elaborates the file and reads the suggestions that Lean embeds in each message,
+   skipping out-of-bounds ranges and no-op replacements.
 2. It applies the selected suggestions that don't overlap, in source order, and elaborates the
    result.
 3. The result is kept when it has fewer diagnostics than before and every diagnostic it has was
    already present. leankeel compares diagnostics by rule, severity and message text, without
    the text of the suggestion.
 4. When the batch fails, leankeel tries each fix alone. It reports a fix that fails alone under
-   `Rejected` and doesn't try it again.
+   `Rejected` and doesn't try it again unless a later applied edit touches its span.
 5. The steps repeat until no selected fix is left, so leankeel applies overlapping fixes, such
    as two unused arguments of one `simp`, one round after another.
+
+The verification loop always terminates: every accepted round strictly reduces the total
+diagnostic count (`accept_shrinks`), and within a fixed diagnostic state every unaccepted
+round adds at least one candidate to `rejected`, monotonically exhausting the finite set of
+suggestions emitted for that state.
 
 Verification covers the file being fixed. A fix that renames a binder of a declaration, such as
 `y` to `_y`, changes the name that other files may pass as a named argument; build the project
 after fixing.
 
+## Security
+
+leankeel runs the Lean 4 compiler frontend and Lake on the target project. Treat `check-source`
+and `fix-source` like `lake build`, and run them only on trusted repositories:
+
+- When a Lake project (`lakefile.toml` or `lakefile.lean`) is discovered upward from the input
+  or passed via `--project-dir`, leankeel invokes `lake setup-file` and `lake env`. Evaluating
+  a `lakefile.lean` or building module dependencies executes arbitrary code and updates `.lake`
+  on disk even during `check-source`.
+- The native adapter enables Lean initializer execution (`enableInitializersExecution`), loads
+  module `dynlibs` and `plugins` reported by Lake, and elaborates metaprograms (`#eval`,
+  `run_cmd`, macros, custom linters and elaborators), all of which can run arbitrary native or
+  interpreted code with the caller's permissions.
+
 ## Design
 
 Rust owns the command line, files, the Lake project and the adapter process. The adapter
-(`native/Main.lean`) runs Lean's frontend with the linters enabled and returns each message
-with its kind, range and embedded suggestions. For enabled proof-hygiene rules, it also
-inspects the elaborated environment and returns collected axiom names for Rust to filter.
+(`native/Main.lean`) runs Lean's frontend with the linters enabled (isolating elaborator
+standard output from the JSON protocol) and returns each message with its kind, range and
+embedded suggestions. For enabled proof-hygiene rules, it also inspects the elaborated
+environment and returns collected axiom names for Rust to filter.
 
 The rules that decide what happens to the source are defined in Lean, proved, and generated
 into Rust by [leanfran](https://github.com/conao3/lean-leanfran):
 
 | Module | Definitions | Theorems |
 | --- | --- | --- |
-| `src/plan.rs` | which edits are applied, the pieces of the new text, where a rejected fix moves after other edits | kept pieces lie inside the text and in increasing order; kept plus removed bytes equal the text; the inserted edits are exactly the chosen ones; an edit that touches a span invalidates it |
+| `src/plan.rs` | which edits are applied, the pieces of the new text, where a rejected fix moves after other edits | kept pieces lie inside the text and in increasing order; kept plus removed bytes equal the text; the inserted edits are strictly sorted and match the chosen ones; shifting across multiple non-overlapping edits accumulates length deltas, preserves span width, and invalidates touched spans |
 | `src/verdict.rs` | whether a change is kept | a kept change has fewer diagnostics and no diagnostic occurs more often than before |
 | `src/policy.rs` | the level of a rule, whether it is fixed, the exit status, and disallowed axioms | axiom filtering preserves order and multiplicity while retaining exactly the disallowed axioms; errors are denied; a setting wins over the default; an allowed rule is never fixed; the status is 0 exactly when nothing is denied |
 
@@ -329,14 +401,16 @@ manual run, and fails when a record differs from the committed one other than in
 ## Development
 
 ```console
+git config core.hooksPath .githooks
 nix develop --command make check
 nix build
 ```
 
-`make check` builds the adapter, checks formatting, runs Clippy, checks the Lean theorems,
-checks proof hygiene on the generated Lean proofs under `lean/` with `lean/leankeel.toml`,
-verifies that the generated files in `.leanfran/cache/` and `lean/` match the source, and runs
-the tests.
+`git config core.hooksPath .githooks` enables the repository's pre-commit hook, which runs
+`nix develop --command make check`. `make check` builds the adapter, checks formatting, runs
+Clippy, checks the Lean theorems, checks proof hygiene on the generated Lean proofs under
+`lean/` with `lean/leankeel.toml`, verifies that the generated files in `.leanfran/cache/` and
+`lean/` match the source, and runs the tests.
 
 The `audit/` Lake package runs [leanassay](https://github.com/conao3/lean-leanassay)
 on all eight generated functions called by Rust. Run `nix develop --command make audit`

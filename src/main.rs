@@ -7,6 +7,12 @@ use leankeel::{Change, Diagnostic, Failure, FixSupport, Level, Policy, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+fn trace_cli(message: impl FnOnce() -> String) {
+    if leankeel::DEBUG.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = writeln!(std::io::stderr(), "leankeel: {}", message());
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum Output {
     Json,
@@ -411,6 +417,9 @@ fn lean_files(paths: &[PathBuf]) -> Vec<PathResult<()>> {
                 Ok(kind) if kind.is_file() && path.extension().is_some_and(|e| e == "lean") => {
                     files.push((path, Ok(())));
                 }
+                Ok(kind) if kind.is_symlink() => {
+                    trace_cli(|| format!("skipping symlink {}", path.display()));
+                }
                 Ok(_) => {}
                 Err(error) => files.push((path, Err(Failure::Input(error.to_string())))),
             }
@@ -724,7 +733,11 @@ fn run(cli: Cli) -> Result<i32, Failure> {
     let mut cache = DiscoveryCache::new(&opts)?;
     let check = fix.as_ref().is_some_and(|fix| fix.check);
     if let Some(paths) = &opts.input.paths {
-        let files: Vec<_> = lean_files(paths)
+        let discovered = lean_files(paths);
+        if discovered.is_empty() {
+            trace_cli(|| "no .lean files found under --paths".into());
+        }
+        let files: Vec<_> = discovered
             .into_iter()
             .map(|(path, found)| {
                 let result =
