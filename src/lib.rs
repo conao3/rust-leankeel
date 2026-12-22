@@ -1328,4 +1328,36 @@ mod tests {
         assert_eq!(fixed.applied[0].title, "real");
         assert!(fixed.rejected.is_empty());
     }
+
+    #[test]
+    fn large_edit_batch_runs_on_two_mib_stack_and_shifts_across_many_edits() {
+        const COUNT: usize = 20_000;
+        let handle = std::thread::Builder::new()
+            .name("large-edit-batch".into())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let source = "xy ".repeat(COUNT);
+                let edits: Vec<Edit> = (0..COUNT).map(|i| edit(i * 3, i * 3 + 2, "abc")).collect();
+                let (result, applied) = apply(&source, &edits).unwrap();
+                assert_eq!(applied.len(), COUNT);
+                assert_eq!(result.len(), COUNT * 4);
+                assert!(result.starts_with("abc abc "));
+                assert!(result.ends_with("abc "));
+
+                // Verify multi-edit shift accumulation and width preservation across >2 edits.
+                let mut rejected = vec![change(COUNT * 3 - 3, COUNT * 3 - 1, "tail")];
+                let applied_changes: Vec<Change> =
+                    (0..100).map(|i| change(i * 3, i * 3 + 2, "abcd")).collect();
+                let refs: Vec<&Change> = applied_changes.iter().collect();
+                let shifted_source =
+                    format!("{}{}", "abcd ".repeat(100), "xy ".repeat(COUNT - 100));
+                follow(&mut rejected, &refs, &shifted_source);
+                assert_eq!(rejected.len(), 1);
+                let expected_start = COUNT * 3 - 3 + 200;
+                assert_eq!(rejected[0].range.start.offset, expected_start);
+                assert_eq!(rejected[0].range.end.offset, expected_start + 2);
+            })
+            .unwrap();
+        handle.join().unwrap();
+    }
 }
