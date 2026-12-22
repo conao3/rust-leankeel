@@ -43,7 +43,10 @@
             src = pkgs.lib.cleanSource ./.;
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            nativeCheckInputs = [ pkgs.lean4 ];
+            nativeCheckInputs = [
+              pkgs.lean4
+              pkgs.procps
+            ];
             LEANFRAN_OFFLINE = "1";
             LEANKEEL_ADAPTER = "${adapter}/bin/leankeel-adapter";
             postInstall = ''
