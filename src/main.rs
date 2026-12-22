@@ -237,13 +237,79 @@ fn process(
     })
 }
 
+struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn write_atomic(path: &Path, expected_original: &str, content: &str) -> Result<(), Failure> {
+    static NEXT_TEMP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let invalid = |e: &dyn std::fmt::Display| Failure::Input(format!("{}: {e}", path.display()));
+    let target = std::fs::canonicalize(path).map_err(|e| invalid(&e))?;
+    let permissions = std::fs::metadata(&target)
+        .map_err(|e| invalid(&e))?
+        .permissions();
+    let current = std::fs::read_to_string(&target).map_err(|e| invalid(&e))?;
+    if current != expected_original {
+        return Err(Failure::Input(format!(
+            "{}: file changed on disk during analysis; refusing to overwrite",
+            path.display()
+        )));
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| invalid(&"missing parent directory"))?;
+    let base = target
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let pid = std::process::id();
+    let (mut temp_file, temp_path) = loop {
+        let seq = NEXT_TEMP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = parent.join(format!(".leankeel-{base}-{pid}-{seq}.tmp"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (file, candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(invalid(&e)),
+        }
+    };
+    let mut guard = TempFileGuard {
+        path: Some(temp_path),
+    };
+    temp_file
+        .write_all(content.as_bytes())
+        .map_err(|e| invalid(&e))?;
+    temp_file
+        .set_permissions(permissions)
+        .map_err(|e| invalid(&e))?;
+    temp_file.sync_all().map_err(|e| invalid(&e))?;
+    drop(temp_file);
+    let temp_path = guard.path.as_ref().expect("temp path is active");
+    std::fs::rename(temp_path, &target).map_err(|e| invalid(&e))?;
+    guard.path = None;
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 fn process_file(opts: &Options, fix: Option<&FixOptions>, path: &Path) -> Result<Report, Failure> {
     let source = std::fs::read_to_string(path)
         .map_err(|e| Failure::Input(format!("{}: {e}", path.display())))?;
     let report = process(opts, fix, source, Some(path))?;
     if fix.is_some_and(|fix| fix.write) && report.changed() {
-        std::fs::write(path, &report.source)
-            .map_err(|e| Failure::Input(format!("{}: {e}", path.display())))?;
+        write_atomic(path, &report.original, &report.source)?;
     }
     Ok(report)
 }

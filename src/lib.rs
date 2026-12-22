@@ -320,7 +320,34 @@ pub struct Edit {
     pub new_text: String,
 }
 
+fn uses_crlf(source: &str) -> bool {
+    let total_lf = source.bytes().filter(|&b| b == b'\n').count();
+    let crlf = source
+        .as_bytes()
+        .windows(2)
+        .filter(|w| w == b"\r\n")
+        .count();
+    crlf > total_lf - crlf
+}
+
+fn normalize_newlines(text: &str, crlf: bool) -> String {
+    if !crlf || !text.contains('\n') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut prev_cr = false;
+    for ch in text.chars() {
+        if ch == '\n' && !prev_cr {
+            out.push('\r');
+        }
+        out.push(ch);
+        prev_cr = ch == '\r';
+    }
+    out
+}
+
 pub fn apply(source: &str, edits: &[Edit]) -> Result<(String, Vec<usize>), Failure> {
+    let crlf = uses_crlf(source);
     let mut order: Vec<usize> = (0..edits.len()).collect();
     order.sort_by_key(|&i| (edits[i].start, edits[i].stop));
     let spans = || {
@@ -339,7 +366,8 @@ pub fn apply(source: &str, edits: &[Edit]) -> Result<(String, Vec<usize>), Failu
                 result.push_str(kept);
             }
             plan::model::Piece::Insert { index: i } => {
-                result.push_str(&edits[order[index(i)]].new_text)
+                let normalized = normalize_newlines(&edits[order[index(i)]].new_text, crlf);
+                result.push_str(&normalized);
             }
         }
     }
@@ -490,31 +518,76 @@ impl<'a> LineIndex<'a> {
         Self { source, starts }
     }
 
-    fn resolve(&self, position: Position) -> Position {
-        let line = position.line.saturating_sub(1);
-        let Some(&start) = self.starts.get(line) else {
-            return Position {
-                offset: self.source.len(),
-                ..position
-            };
-        };
-        let end = match self.starts.get(line + 1) {
-            Some(&next) => {
-                let before_lf = next - 1;
-                if before_lf > start && self.source.as_bytes()[before_lf - 1] == b'\r' {
-                    before_lf - 1
-                } else {
-                    before_lf
-                }
-            }
+    fn line_end(&self, line: usize) -> usize {
+        let start = self.starts[line];
+        let before_lf = match self.starts.get(line + 1) {
+            Some(&next) => next - 1,
             None => self.source.len(),
         };
+        if before_lf > start && self.source.as_bytes()[before_lf - 1] == b'\r' {
+            before_lf - 1
+        } else {
+            before_lf
+        }
+    }
+
+    fn resolve_checked(&self, position: Position) -> (Position, bool) {
+        if position.line == 0 {
+            let offset = self.resolve_column(0, position.column).0;
+            return (Position { offset, ..position }, true);
+        }
+        let line = position.line - 1;
+        if line >= self.starts.len() {
+            return (
+                Position {
+                    offset: self.source.len(),
+                    ..position
+                },
+                true,
+            );
+        }
+        let (offset, clamped) = self.resolve_column(line, position.column);
+        (Position { offset, ..position }, clamped)
+    }
+
+    fn resolve_column(&self, line: usize, column: usize) -> (usize, bool) {
+        let start = self.starts[line];
+        let end = self.line_end(line);
         let text = &self.source[start..end];
-        let offset = text
-            .char_indices()
-            .nth(position.column)
-            .map_or(end, |(i, _)| start + i);
-        Position { offset, ..position }
+        let mut chars = text.char_indices();
+        for _ in 0..column {
+            if chars.next().is_none() {
+                return (end, true);
+            }
+        }
+        let offset = chars.next().map_or(end, |(i, _)| start + i);
+        (offset, false)
+    }
+
+    fn resolve(&self, position: Position) -> Position {
+        let (resolved, clamped) = self.resolve_checked(position);
+        if clamped {
+            trace(|| {
+                format!(
+                    "clamped out-of-bounds position {}:{} to offset {}",
+                    position.line, position.column, resolved.offset
+                )
+            });
+        }
+        resolved
+    }
+
+    fn position_at(&self, offset: usize) -> Option<Position> {
+        self.source.get(..offset)?;
+        let line_idx = self.starts.partition_point(|&start| start <= offset) - 1;
+        let start = self.starts[line_idx];
+        let col_end = offset.min(self.line_end(line_idx));
+        let prefix = self.source.get(start..col_end)?;
+        Some(Position {
+            line: line_idx + 1,
+            column: prefix.chars().count(),
+            offset,
+        })
     }
 }
 
@@ -631,18 +704,44 @@ pub struct Fixed {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-fn candidates(diagnostics: &[Diagnostic], policy: &Policy, rejected: &[Change]) -> Vec<Change> {
+fn candidates(
+    diagnostics: &[Diagnostic],
+    source: &str,
+    policy: &Policy,
+    rejected: &[Change],
+) -> Vec<Change> {
+    let lines = LineIndex::new(source);
+    let crlf = uses_crlf(source);
     let mut found: Vec<Change> = Vec::new();
     for diagnostic in diagnostics.iter().filter(|d| policy.fixes(d)) {
         let Some(fix) = diagnostic.fixes.first() else {
             continue;
         };
+        let (resolved_start, start_clamped) = lines.resolve_checked(fix.range.start);
+        let (resolved_end, end_clamped) = lines.resolve_checked(fix.range.end);
+        if start_clamped
+            || end_clamped
+            || resolved_start.offset != fix.range.start.offset
+            || resolved_end.offset != fix.range.end.offset
+            || fix.range.start.offset > fix.range.end.offset
+        {
+            trace(|| format!("skipping fix {} with out-of-bounds range", fix.title));
+            continue;
+        }
+        let new_text = normalize_newlines(&fix.new_text, crlf);
+        let Some(existing) = source.get(fix.range.start.offset..fix.range.end.offset) else {
+            continue;
+        };
+        if existing == new_text {
+            trace(|| format!("skipping no-op fix {}", fix.title));
+            continue;
+        }
         let change = Change {
             rule: diagnostic.rule.clone(),
             title: fix.title.clone(),
             range: fix.range,
             reason: None,
-            new_text: fix.new_text.clone(),
+            new_text,
         };
         let same = |other: &Change| other.edit() == change.edit();
         if !rejected.iter().any(same) && !found.iter().any(same) {
@@ -657,17 +756,13 @@ fn accepted(before: &[Diagnostic], after: &[Diagnostic]) -> bool {
     verdict::model::accept(keys(before), keys(after))
 }
 
-fn position_at(source: &str, offset: usize) -> Position {
-    let before = &source[..offset];
-    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-    Position {
-        line: before.matches('\n').count() + 1,
-        column: before[line_start..].chars().count(),
-        offset,
-    }
+#[cfg(test)]
+fn position_at(source: &str, offset: usize) -> Option<Position> {
+    LineIndex::new(source).position_at(offset)
 }
 
 fn follow(rejected: &mut Vec<Change>, applied: &[&Change], source: &str) {
+    let lines = LineIndex::new(source);
     let mut edits: Vec<Edit> = applied.iter().map(|change| change.edit()).collect();
     edits.sort_by_key(|edit| (edit.start, edit.stop));
     let edits = || {
@@ -681,10 +776,13 @@ fn follow(rejected: &mut Vec<Change>, applied: &[&Change], source: &str) {
         let Some(moved) = plan::model::shift(current, edits()) else {
             return false;
         };
-        change.range = Range {
-            start: position_at(source, index(moved.start)),
-            end: position_at(source, index(moved.stop)),
+        let (Some(start), Some(end)) = (
+            lines.position_at(index(moved.start)),
+            lines.position_at(index(moved.stop)),
+        ) else {
+            return false;
         };
+        change.range = Range { start, end };
         true
     });
 }
@@ -706,7 +804,7 @@ fn fix_with(
     let mut applied: Vec<Change> = Vec::new();
     let mut rejected: Vec<Change> = Vec::new();
     loop {
-        let pending = candidates(&diagnostics, policy, &rejected);
+        let pending = candidates(&diagnostics, &current, policy, &rejected);
         if pending.is_empty() {
             break;
         }
@@ -1023,5 +1121,210 @@ mod tests {
         assert_eq!(fixed.applied[0].title, "second");
         assert_eq!(fixed.rejected.len(), 1);
         assert_eq!(fixed.rejected[0].title, "first");
+    }
+
+    #[test]
+    fn position_at_and_line_index_handle_boundaries_and_crlf_safely() {
+        let source = "αβ\r\ncd\r";
+        assert_eq!(
+            position_at(source, 0),
+            Some(Position {
+                line: 1,
+                column: 0,
+                offset: 0
+            })
+        );
+        // Mid-codepoint inside 'α' (2-byte UTF-8) returns None instead of panicking.
+        assert_eq!(position_at(source, 1), None);
+        assert_eq!(
+            position_at(source, 2),
+            Some(Position {
+                line: 1,
+                column: 1,
+                offset: 2
+            })
+        );
+        // At '\r' before '\n', column clamps to logical line end (column 2).
+        assert_eq!(
+            position_at(source, 4),
+            Some(Position {
+                line: 1,
+                column: 2,
+                offset: 4
+            })
+        );
+        assert_eq!(
+            position_at(source, 5),
+            Some(Position {
+                line: 1,
+                column: 2,
+                offset: 5
+            })
+        );
+        // Second line ending in lone '\r' treats '\r' consistently with CRLF lines.
+        assert_eq!(
+            position_at(source, 6),
+            Some(Position {
+                line: 2,
+                column: 0,
+                offset: 6
+            })
+        );
+        assert_eq!(
+            position_at(source, 8),
+            Some(Position {
+                line: 2,
+                column: 2,
+                offset: 8
+            })
+        );
+        assert_eq!(
+            position_at(source, 9),
+            Some(Position {
+                line: 2,
+                column: 2,
+                offset: 9
+            })
+        );
+        // Out-of-bounds offset returns None instead of panicking.
+        assert_eq!(position_at(source, 10), None);
+        assert_eq!(position_at(source, usize::MAX), None);
+
+        let lines = LineIndex::new(source);
+        let (end_line2, clamped_end2) = lines.resolve_checked(Position {
+            line: 2,
+            column: 2,
+            offset: 0,
+        });
+        assert!(!clamped_end2);
+        assert_eq!(end_line2.offset, 8);
+        let (over_col, clamped_col) = lines.resolve_checked(Position {
+            line: 2,
+            column: 3,
+            offset: 0,
+        });
+        assert!(clamped_col);
+        assert_eq!(over_col.offset, 8);
+        let (_, clamped_line0) = lines.resolve_checked(Position {
+            line: 0,
+            column: 0,
+            offset: 0,
+        });
+        assert!(clamped_line0);
+
+        // follow drops a rejected change if its shifted span were non-boundary rather than panicking.
+        let mut rejected = vec![Change {
+            rule: "r".into(),
+            title: "t".into(),
+            range: Range {
+                start: Position {
+                    line: 1,
+                    column: 1,
+                    offset: 1,
+                },
+                end: Position {
+                    line: 1,
+                    column: 2,
+                    offset: 2,
+                },
+            },
+            reason: None,
+            new_text: "z".into(),
+        }];
+        follow(&mut rejected, &[], "αβ");
+        assert!(rejected.is_empty());
+    }
+
+    #[test]
+    fn clamped_fix_ranges_are_excluded_and_crlf_multiline_inserts_are_normalized() {
+        let crlf_source = "a\r\nb\r\n";
+        let (out, _) = apply(crlf_source, &[edit(0, 1, "x\ny")]).unwrap();
+        assert_eq!(out, "x\r\ny\r\nb\r\n");
+
+        let policy = Policy::new(Vec::new(), None);
+        let clamped_diag = Diagnostic {
+            rule: "linter.unusedSimpArgs".into(),
+            level: Level::Warn,
+            severity: Severity::Warning,
+            range: Range {
+                start: Position {
+                    line: 1,
+                    column: 0,
+                    offset: 0,
+                },
+                end: Position {
+                    line: 1,
+                    column: 99,
+                    offset: 4,
+                },
+            },
+            message: "bad range".into(),
+            text: "bad range".into(),
+            fixes: vec![Fix {
+                title: "clamped".into(),
+                range: Range {
+                    start: Position {
+                        line: 1,
+                        column: 0,
+                        offset: 0,
+                    },
+                    end: Position {
+                        line: 1,
+                        column: 99,
+                        offset: 4,
+                    },
+                },
+                new_text: "z".into(),
+            }],
+        };
+        assert!(candidates(&[clamped_diag], "abcd", &policy, &[]).is_empty());
+    }
+
+    #[test]
+    fn noop_fix_is_neither_applied_nor_double_counted_with_real_fixes() {
+        let range = |start, stop| Range {
+            start: Position {
+                line: 1,
+                column: start,
+                offset: start,
+            },
+            end: Position {
+                line: 1,
+                column: stop,
+                offset: stop,
+            },
+        };
+        let warning = |text: &str, title: &str, start, stop, new_text: &str| Diagnostic {
+            rule: "linter.unusedSimpArgs".into(),
+            level: Level::Warn,
+            severity: Severity::Warning,
+            range: range(start, stop),
+            message: text.into(),
+            text: text.into(),
+            fixes: vec![Fix {
+                title: title.into(),
+                range: range(start, stop),
+                new_text: new_text.into(),
+            }],
+        };
+        let noop = warning("noop warning", "noop", 0, 2, "aa");
+        let real = warning("real warning", "real", 3, 5, "cc");
+        let policy = Policy::new(Vec::new(), None);
+        let fixed = fix_with(
+            |text| {
+                Ok(match text {
+                    "aa bb" => vec![noop.clone(), real.clone()],
+                    "aa cc" => vec![noop.clone()],
+                    other => panic!("unexpected candidate text: {other}"),
+                })
+            },
+            "aa bb",
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(fixed.source, "aa cc");
+        assert_eq!(fixed.applied.len(), 1);
+        assert_eq!(fixed.applied[0].title, "real");
+        assert!(fixed.rejected.is_empty());
     }
 }

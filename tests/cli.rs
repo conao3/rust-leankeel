@@ -928,6 +928,26 @@ fn crlf_source_is_fixed_at_the_right_offsets() {
     assert_eq!(fixed["Applied"].as_array().unwrap().len(), 1);
     assert_eq!(fixed["Applied"][0]["Range"]["Start"]["Offset"], offset);
     assert_eq!(fixed["Diagnostics"], serde_json::json!([]));
+
+    // Multi-line fix on CRLF source preserves CRLF line endings without bare LF mixing.
+    let dir = workspace("crlf-multiline");
+    let multiline_adapter = write_fake_adapter(
+        &dir,
+        "multiline-crlf.sh",
+        "req=$(cat)\nif printf '%s' \"$req\" | grep -q 'oldCall'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[{\"Kind\":\"Lean.Linter.deprecatedAttr\",\"Severity\":\"warning\",\"Start\":{\"Line\":2,\"Column\":15,\"Offset\":0},\"End\":{\"Line\":2,\"Column\":22,\"Offset\":0},\"Message\":\"deprecated\",\"Text\":\"deprecated\",\"Fixes\":[{\"Title\":\"Try this\",\"NewText\":\"newCall\\n  arg\",\"Start\":{\"Line\":2,\"Column\":15,\"Offset\":0},\"End\":{\"Line\":2,\"Column\":22,\"Offset\":0}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[]}'\nfi",
+    );
+    let crlf_multi = "-- header\r\ndef x : Nat := oldCall\r\n";
+    let run = leankeel_with_adapter(
+        &dir,
+        &multiline_adapter,
+        &["source", "fix-source", "--source", crlf_multi],
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(
+        run.json()["Source"],
+        "-- header\r\ndef x : Nat := newCall\r\n  arg\r\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1142,6 +1162,93 @@ fn hygiene_order_is_deterministic_and_trace_hints_are_stripped() {
             "Declaration 'branchC' depends on disallowed axioms: rootAx.",
             "Declaration 'leafA' depends on disallowed axioms: rootAx.",
         ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn write_atomic_preserves_permissions_symlinks_and_detects_concurrent_edits() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = workspace("write-atomic");
+    let real = dir.join("Real.lean");
+    let link = dir.join("Link.lean");
+    std::fs::write(&real, UNUSED_VARIABLE).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o750)).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let run = leankeel_in(
+        &dir,
+        &["source", "fix-source", "--file", "Link.lean", "--write"],
+        "",
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "def first (x _y : Nat) : Nat :=\n  let _z := 3\n  x + 1\n"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+
+    // Concurrent external edit during analysis must abort write with exit code 254.
+    let target = dir.join("Concurrent.lean");
+    std::fs::write(&target, "def f (x y : Nat) : Nat := x\n").unwrap();
+    let mutating_adapter = write_fake_adapter(
+        &dir,
+        "mutating-adapter.sh",
+        &format!(
+            "req=$(cat)\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf 'def f : Nat := 999\\n' > '{}'\n  printf '%s\\n' '{{\"ProtocolVersion\":1,\"Messages\":[{{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{{\"Line\":1,\"Column\":9,\"Offset\":9}},\"End\":{{\"Line\":1,\"Column\":10,\"Offset\":10}},\"Message\":\"unused\",\"Text\":\"unused\",\"Fixes\":[{{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{{\"Line\":1,\"Column\":9,\"Offset\":9}},\"End\":{{\"Line\":1,\"Column\":10,\"Offset\":10}}}}]}}]}}'\nelse\n  printf '%s\\n' '{{\"ProtocolVersion\":1,\"Messages\":[]}}'\nfi",
+            target.display()
+        ),
+    );
+    let run = leankeel_with_adapter(
+        &dir,
+        &mutating_adapter,
+        &[
+            "source",
+            "fix-source",
+            "--file",
+            "Concurrent.lean",
+            "--write",
+        ],
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        run.stderr.contains("changed on disk"),
+        "unexpected stderr: {}",
+        run.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "def f : Nat := 999\n"
+    );
+
+    // Also verify --paths --write cleans up temp files and preserves permissions.
+    let batch_file = dir.join("Batch.lean");
+    std::fs::write(&batch_file, UNUSED_VARIABLE).unwrap();
+    std::fs::set_permissions(&batch_file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let run = leankeel_in(
+        &dir,
+        &["source", "fix-source", "--paths", "Batch.lean", "--write"],
+        "",
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(
+        std::fs::metadata(&batch_file).unwrap().permissions().mode() & 0o777,
+        0o640
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
