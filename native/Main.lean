@@ -143,47 +143,101 @@ def hygieneMessage (kind text : String) (start stop : Json) : Json :=
     ("Kind", kind), ("Severity", "warning"), ("Start", start), ("End", stop),
     ("Message", text), ("Text", text), ("Fixes", Json.arr #[])]
 
+private structure AxiomTarjanState where
+  nextIdx : Nat := 0
+  indices : NameMap Nat := {}
+  onStack : NameSet := {}
+  stack : Array Name := #[]
+
 partial def collectAxiomsMemo (env : Environment) (cache : IO.Ref (NameMap (Array Name)))
-    (c : Name) : CoreM (Array Name) := do
-  if let some axs := (← cache.get).find? c then
+    (root : Name) : CoreM (Array Name) := do
+  if let some axs := (← cache.get).find? root then
     return axs
-  if (env.getModuleIdxFor? c).isSome then
-    let axs ← collectAxioms c
-    cache.modify (fun m => m.insert c axs)
+  if (env.getModuleIdxFor? root).isSome then
+    let axs ← collectAxioms root
+    cache.modify (fun m => m.insert root axs)
     return axs
-  cache.modify (fun m => m.insert c #[])
-  let collectExpr (e : Expr) : CoreM NameSet := do
+  let mergeArray (s : NameSet) (axs : Array Name) : NameSet :=
+    axs.foldl (init := s) fun acc ax => acc.insert ax
+  let mergeSet (a b : NameSet) : NameSet :=
+    b.foldl (init := a) fun acc ax => acc.insert ax
+  let rec visit (c : Name) : StateT AxiomTarjanState CoreM (Nat × NameSet) := do
+    let st ← get
+    let idx := st.nextIdx
+    set { st with
+      nextIdx := idx + 1
+      indices := st.indices.insert c idx
+      onStack := st.onStack.insert c
+      stack := st.stack.push c }
+    let mut lowlink := idx
     let mut acc : NameSet := {}
-    for u in e.getUsedConstants do
-      for ax in (← collectAxiomsMemo env cache u) do
-        acc := acc.insert ax
-    return acc
-  let merge (a b : NameSet) : NameSet := Id.run do
-    let mut acc := a
-    for x in b do
-      acc := acc.insert x
-    return acc
-  let collected : NameSet ← match env.checked.get.find? c with
-    | some (.axiomInfo v) => pure ((← collectExpr v.type).insert c)
-    | some (.defnInfo v) => pure (merge (← collectExpr v.type) (← collectExpr v.value))
-    | some (.thmInfo v) => pure (merge (← collectExpr v.type) (← collectExpr v.value))
-    | some (.opaqueInfo v) => pure (merge (← collectExpr v.type) (← collectExpr v.value))
-    | some (.quotInfo _) => pure {}
-    | some (.ctorInfo v) => collectExpr v.type
-    | some (.recInfo v) => collectExpr v.type
-    | some (.inductInfo v) => do
-      let mut acc ← collectExpr v.type
+    let stepEdge (u : Name) (low : Nat) (cur : NameSet) :
+        StateT AxiomTarjanState CoreM (Nat × NameSet) := do
+      if let some axs := (← cache.get).find? u then
+        return (low, mergeArray cur axs)
+      if (env.getModuleIdxFor? u).isSome then
+        let axs ← collectAxioms u
+        cache.modify (fun m => m.insert u axs)
+        return (low, mergeArray cur axs)
+      let st ← get
+      match st.indices.find? u with
+      | none =>
+        let (uLow, uAxs) ← visit u
+        return (Nat.min low uLow, mergeSet cur uAxs)
+      | some uIdx =>
+        if st.onStack.contains u then
+          return (Nat.min low uIdx, cur)
+        else
+          return (low, cur)
+    let stepExpr (e : Expr) (low : Nat) (cur : NameSet) :
+        StateT AxiomTarjanState CoreM (Nat × NameSet) := do
+      let mut low := low
+      let mut cur := cur
+      for u in e.getUsedConstants do
+        (low, cur) ← stepEdge u low cur
+      return (low, cur)
+    match env.checked.get.find? c with
+    | some (.axiomInfo v) =>
+      acc := acc.insert c
+      (lowlink, acc) ← stepExpr v.type lowlink acc
+    | some (.defnInfo v) =>
+      (lowlink, acc) ← stepExpr v.type lowlink acc
+      (lowlink, acc) ← stepExpr v.value lowlink acc
+    | some (.thmInfo v) =>
+      (lowlink, acc) ← stepExpr v.type lowlink acc
+      (lowlink, acc) ← stepExpr v.value lowlink acc
+    | some (.opaqueInfo v) =>
+      (lowlink, acc) ← stepExpr v.type lowlink acc
+      (lowlink, acc) ← stepExpr v.value lowlink acc
+    | some (.quotInfo _) => pure ()
+    | some (.ctorInfo v) =>
+      (lowlink, acc) ← stepExpr v.type lowlink acc
+    | some (.recInfo v) =>
+      (lowlink, acc) ← stepExpr v.type lowlink acc
+    | some (.inductInfo v) =>
+      (lowlink, acc) ← stepExpr v.type lowlink acc
       for ctor in v.ctors do
-        for ax in (← collectAxiomsMemo env cache ctor) do
-          acc := acc.insert ax
-      pure acc
-    | none => pure {}
-  let mut arr := #[]
-  for ax in collected do
-    arr := arr.push ax
-  let result := arr.qsort Name.lt
-  cache.modify (fun m => m.insert c result)
-  return result
+        (lowlink, acc) ← stepEdge ctor lowlink acc
+    | none => pure ()
+    if lowlink == idx then
+      let result := acc.toArray.qsort Name.lt
+      let mut st ← get
+      let mut done := false
+      while !done do
+        match st.stack.back? with
+        | some top =>
+          st := { st with
+            stack := st.stack.pop
+            onStack := st.onStack.erase top }
+          cache.modify (fun m => m.insert top result)
+          if top == c then
+            done := true
+        | none =>
+          done := true
+      set st
+    return (lowlink, acc)
+  let _ ← (visit root).run' {}
+  return ((← cache.get).find? root).getD #[]
 
 def hygiene (map : FileMap) (rules : Array String) : CoreM (Array Json × Array Json) := do
   let env ← getEnv

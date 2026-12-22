@@ -331,10 +331,17 @@ fn write_atomic(path: &Path, expected_original: &str, content: &str) -> Result<(
     let parent = target
         .parent()
         .ok_or_else(|| invalid(&"missing parent directory"))?;
-    let base = target
+    let raw_base = target
         .file_name()
         .map(|name| name.to_string_lossy())
         .unwrap_or_default();
+    let base_end = raw_base
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .take_while(|&len| len <= 64)
+        .last()
+        .unwrap_or(0);
+    let base = &raw_base[..base_end];
     let pid = std::process::id();
     let (mut temp_file, temp_path) = loop {
         let seq = NEXT_TEMP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

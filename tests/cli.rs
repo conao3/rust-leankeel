@@ -1277,6 +1277,22 @@ fn write_atomic_preserves_permissions_symlinks_and_detects_concurrent_edits() {
     assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
     assert_eq!(std::fs::read_to_string(&ro_file).unwrap(), UNUSED_VARIABLE);
 
+    // Long multibyte filename near NAME_MAX (255 bytes) truncates temp prefix cleanly.
+    let long_name = format!("{}.lean", "あ".repeat(80));
+    let long_file = dir.join(&long_name);
+    std::fs::write(&long_file, UNUSED_VARIABLE).unwrap();
+    let run = leankeel_with_adapter(
+        &dir,
+        &noop_fix_adapter,
+        &["source", "fix-source", "--file", &long_name, "--write"],
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        std::fs::read_to_string(&long_file)
+            .unwrap()
+            .contains("(x _y : Nat)")
+    );
+
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1530,6 +1546,135 @@ fn flag_overrides_conflicts_and_broken_pipe_follow_cli_contract() {
     assert!(help.stdout.contains("--no-check"), "{}", help.stdout);
     assert!(help.stdout.contains("--no-write"), "{}", help.stdout);
     assert!(help.stdout.contains("--no-debug"), "{}", help.stdout);
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn proof_hygiene_detects_axioms_across_inductive_and_mutual_cycles() {
+    let dir = workspace("hygiene-cycles");
+    std::fs::write(
+        dir.join("leankeel.toml"),
+        "[rules]\n\"leankeel.nonStandardAxiom\" = \"deny\"\n",
+    )
+    .unwrap();
+
+    // 1. Inductive constructor cycle: Bad -> Bad.mk1 (uses myAx) and Bad -> Bad.mk2 -> Bad.
+    let inductive_source = r#"axiom myAx : Prop
+inductive Bad : Prop where
+  | mk1 : myAx -> Bad
+  | mk2 : Bad
+theorem fromMk2 : Bad := Bad.mk2
+"#;
+    let run = leankeel_in(
+        &dir,
+        &["source", "check-source", "--source", inductive_source],
+        "",
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    let messages: Vec<_> = report["Diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["Message"].as_str().unwrap())
+        .collect();
+    for decl in ["Bad", "Bad.mk1", "Bad.mk2", "fromMk2"] {
+        let expected = format!("Declaration '{decl}' depends on disallowed axioms: myAx.");
+        assert!(
+            messages.contains(&expected.as_str()),
+            "missing '{expected}' in {messages:?}"
+        );
+    }
+
+    // 2. Mutual inductive cycle (both constructor orders, multi-axiom 3-cycle) and downstream theorems.
+    let mutual_source = r#"axiom myAx : Prop
+axiom secondAx : Prop
+mutual
+  inductive A : Type where
+    | mk : myAx -> A
+    | mkB : B -> A
+  inductive B : Type where
+    | mkC : C -> B
+  inductive C : Type where
+    | mkA : A -> C
+    | mk2 : secondAx -> C
+end
+theorem usesB (_h : Nonempty B) : True := trivial
+
+mutual
+  inductive MutA : Type where
+    | mkB : MutB -> MutA
+    | mkAx : myAx -> MutA
+  inductive MutB : Type where
+    | mkA : MutA -> MutB
+end
+theorem usesMutB (_h : Nonempty MutB) : True := trivial
+
+inductive Rose : Type where
+  | node : myAx -> List Rose -> Rose
+  | empty : Rose
+def emptyRose : Rose := Rose.empty
+"#;
+    let run = leankeel_in(
+        &dir,
+        &["source", "check-source", "--source", mutual_source],
+        "",
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    let messages: Vec<_> = report["Diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["Message"].as_str().unwrap())
+        .collect();
+    for decl in [
+        "A", "A.mk", "A.mkB", "B", "B.mkC", "C", "C.mkA", "C.mk2", "usesB",
+    ] {
+        let expected =
+            format!("Declaration '{decl}' depends on disallowed axioms: myAx, secondAx.");
+        assert!(
+            messages.contains(&expected.as_str()),
+            "missing '{expected}' in {messages:?}"
+        );
+    }
+    for decl in [
+        "MutA",
+        "MutA.mkB",
+        "MutA.mkAx",
+        "MutB",
+        "MutB.mkA",
+        "usesMutB",
+        "Rose",
+        "Rose.node",
+        "Rose.empty",
+        "emptyRose",
+    ] {
+        let expected = format!("Declaration '{decl}' depends on disallowed axioms: myAx.");
+        assert!(
+            messages.contains(&expected.as_str()),
+            "missing '{expected}' in {messages:?}"
+        );
+    }
+
+    // 3. Clean mutual inductive without custom axioms produces zero diagnostics.
+    let clean_mutual = r#"mutual
+  inductive EvenTree : Type where
+    | leaf : EvenTree
+    | step : OddTree -> EvenTree
+  inductive OddTree : Type where
+    | step : EvenTree -> OddTree
+end
+theorem cleanTheorem (_h : Nonempty OddTree) : True := trivial
+"#;
+    let run = leankeel_in(
+        &dir,
+        &["source", "check-source", "--source", clean_mutual],
+        "",
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(run.json()["Diagnostics"], serde_json::json!([]));
 
     std::fs::remove_dir_all(dir).unwrap();
 }
