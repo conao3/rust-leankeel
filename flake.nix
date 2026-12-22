@@ -40,7 +40,21 @@
           packages.default = pkgs.rustPlatform.buildRustPackage {
             pname = "leankeel";
             version = "0.1.1";
-            src = pkgs.lib.cleanSource ./.;
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./.leanfran
+                ./Cargo.lock
+                ./Cargo.toml
+                ./LICENSE
+                ./README.md
+                ./build.rs
+                ./lean
+                ./lean-toolchain
+                ./src
+                ./tests
+              ];
+            };
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.makeWrapper ];
             nativeCheckInputs = [

@@ -317,7 +317,7 @@ reports variables that are unused in tactic proofs.
 On v4.35.0 the first finds no diagnostic in 8624 files; with the second, leankeel applies 2152
 of 2198 fixes (97.91%) in 1007 files and rejects 46 whose edit leaves a new diagnostic or as many.
 
-`setup.sh` needs `elan`, `git` and `cargo`; `measure.sh` needs `jq`, `bc` and `timeout`, reads
+`setup.sh` needs `elan`, `git` and `cargo`; `measure.sh` needs `jq` and `timeout`, reads
 `JOBS` for its parallelism and `CONFIG` for a leankeel configuration, and takes a shard index and
 count to measure every Nth file. Each `files.jsonl` has one record per file: `Path`, `Exit`,
 `Seconds`, then either `Error` or the `Summary` of `fix-source`, the diagnostics left after fixing

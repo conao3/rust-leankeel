@@ -13,3 +13,28 @@ jobs:
       - uses: cachix/install-nix-action@v32.1.1
       - run: nix develop --command make check
       - run: nix build
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Check audit paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" || ( -n "$BASE_SHA" && "$BASE_SHA" != "0000000000000000000000000000000000000000" ) ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" || true
+            if git rev-parse --verify "$BASE_SHA^{commit}" >/dev/null 2>&1; then
+              if git diff --quiet "$BASE_SHA" HEAD -- .github/workflows/ci.yml Makefile flake.nix flake.lock src/plan.rs src/policy.rs src/verdict.rs lean audit; then
+                echo "run=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+      - uses: cachix/install-nix-action@v32.1.1
+        if: steps.filter.outputs.run == 'true'
+      - run: nix develop --command make audit
+        if: steps.filter.outputs.run == 'true'

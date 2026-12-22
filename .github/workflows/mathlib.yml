@@ -21,12 +21,9 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Install elan
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - run: scripts/mathlib/setup.sh "$RUNNER_TEMP/work"
+      - uses: cachix/install-nix-action@v32.1.1
+      - name: Setup
+        run: nix shell nixpkgs#elan --command scripts/mathlib/setup.sh "$RUNNER_TEMP/work"
       - name: Measure
         env:
           SHARDS: ${{ inputs.shards || '128' }}
@@ -34,11 +31,11 @@ jobs:
           for profile in default analyze-tactics; do
             config=scripts/mathlib/$profile.toml
             [ -f "$config" ] || config=
-            CONFIG=${config:+$PWD/$config} scripts/mathlib/measure.sh \
+            CONFIG=${config:+$PWD/$config} nix shell nixpkgs#elan --command scripts/mathlib/measure.sh \
               "$RUNNER_TEMP/work" "$RUNNER_TEMP/$profile.jsonl" 0 "$SHARDS"
             scripts/mathlib/compare.sh "$RUNNER_TEMP/$profile.jsonl" \
               "results/mathlib/$profile/files.jsonl"
             scripts/mathlib/summarize.sh "$RUNNER_TEMP/$profile.jsonl" \
-              "$RUNNER_TEMP/results/$profile" $config
+              "$RUNNER_TEMP/results/$profile" ${config:+"$config"}
             cat "$RUNNER_TEMP/results/$profile/summary.md" >> "$GITHUB_STEP_SUMMARY"
           done

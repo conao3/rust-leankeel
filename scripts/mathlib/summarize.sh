@@ -12,7 +12,9 @@ mkdir -p "$outdir"
 jq -cs 'sort_by(.Path) | .[]' "$in" >"$outdir/files.jsonl.tmp"
 mv "$outdir/files.jsonl.tmp" "$outdir/files.jsonl"
 
-options=$(if [ -n "$config" ]; then sed -n '/^\[lean-options\]/,/^\[/{/^"/p}' "$config"; fi)
+options=$(if [ -n "$config" ]; then
+  sed -n '/^\[lean-options\]/,/^\[/{/^[[:space:]]*\([A-Za-z0-9_.-]\|"\)/{s/^[[:space:]]*//;s/[[:space:]]*$//;p;}}' "$config"
+fi)
 jq -s --arg options "$options" --arg tag "$MATHLIB_TAG" --arg commit "$MATHLIB_COMMIT" --arg rules "$MATHLIB_RULES" '
   def rate(a; r): if a + r == 0 then null else (a * 10000 / (a + r) | round / 100) end;
   (map(select(has("Error") | not))) as $ok

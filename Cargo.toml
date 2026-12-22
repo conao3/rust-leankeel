@@ -6,7 +6,16 @@ description = "A linter for Lean 4 that applies Lean's own suggested fixes and v
 license = "Apache-2.0"
 repository = "https://github.com/conao3/rust-leankeel"
 readme = "README.md"
-exclude = ["/docs", "/results"]
+exclude = [
+  "/.claude-dev",
+  "/.githooks",
+  "/.github",
+  "/audit",
+  "/docs",
+  "/results",
+  "/scripts",
+  "/tests",
+]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

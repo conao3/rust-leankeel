@@ -8,6 +8,7 @@ workflows:
         - 'cachix/install-nix-action@v32.1.1'
     '.github/workflows/mathlib.yml':
         - 'actions/checkout@v7.0.1'
+        - 'cachix/install-nix-action@v32.1.1'
     '.github/workflows/release.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'

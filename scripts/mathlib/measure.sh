@@ -34,19 +34,21 @@ trap 'rm -rf "$tmp"' EXIT
 export TMPOUT=$tmp
 
 one() {
-  local file=$1 key start stop code
-  key=$(printf '%s' "$file" | tr '/' '_')
+  local file=$1 out_file err_file start stop seconds code
+  out_file=$(mktemp "$TMPOUT/out.XXXXXXXXXX")
+  err_file=$(mktemp "$TMPOUT/err.XXXXXXXXXX")
   start=$(date +%s.%N)
   set +e
   # shellcheck disable=SC2086
   (cd "$MATHLIB" && timeout "$FILE_TIMEOUT" "$LEANKEEL" source fix-source --file "$file" \
-    --project-dir . ${CONFIG:+--config "$CONFIG"} --rules $RULES) >"$TMPOUT/$key.json" 2>"$TMPOUT/$key.err"
+    --project-dir . ${CONFIG:+--config "$CONFIG"} --rules $RULES) >"$out_file" 2>"$err_file"
   code=$?
   set -e
   stop=$(date +%s.%N)
+  seconds=$(awk -v s="$start" -v e="$stop" 'BEGIN { d = e - s; printf "%.6f", (d < 0 ? 0 : d) }')
   jq -cn --arg path "$file" --argjson code "$code" \
-    --argjson seconds "$(echo "$stop - $start" | bc)" \
-    --rawfile out "$TMPOUT/$key.json" --rawfile err "$TMPOUT/$key.err" '
+    --argjson seconds "$seconds" \
+    --rawfile out "$out_file" --rawfile err "$err_file" '
     ($out | try fromjson catch null) as $r
     | {Path: $path, Exit: $code, Seconds: $seconds}
       + if $r == null or ($r | has("Error")) then
@@ -58,10 +60,11 @@ one() {
            Applied: [$r.Applied[] | {Rule, Title}],
            Rejected: [$r.Rejected[] | {Rule, Title, Reason}]}
         end'
-  rm -f "$TMPOUT/$key.json" "$TMPOUT/$key.err"
+  rm -f "$out_file" "$err_file"
 }
 export -f one
 
-git -C "$mathlib" ls-files 'Mathlib/*.lean' | LC_ALL=C sort \
-  | awk -v s="$shard" -v n="$shards" -v l="${LIMIT:-0}" '(NR - 1) % n == s && (l == 0 || ++c <= l)' \
-  | xargs -P "${JOBS:-$(nproc)}" -I{} bash -c 'one "$1"' _ {} >"$out"
+git -C "$mathlib" ls-files -z 'Mathlib/*.lean' | LC_ALL=C sort -z \
+  | awk -v RS='\0' -v ORS='\0' -v s="$shard" -v n="$shards" -v l="${LIMIT:-0}" \
+      '(NR - 1) % n == s && (l == 0 || ++c <= l)' \
+  | xargs -0 -r -P "${JOBS:-$(nproc)}" -n 1 bash -c 'one "$1"' _ >"$out"
