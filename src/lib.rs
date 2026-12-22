@@ -48,7 +48,7 @@ pub struct Range {
     pub end: Position,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Information,
@@ -131,6 +131,8 @@ pub struct Rule {
     pub fix: FixSupport,
     pub summary: &'static str,
 }
+
+pub(crate) const PROTOCOL_VERSION: u32 = 1;
 
 pub const TRY_THIS: &str = "lean.tryThis";
 
@@ -405,21 +407,65 @@ impl AxiomDependency {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Raw {
+    protocol_version: Option<u32>,
     messages: Option<Vec<RawMessage>>,
     #[serde(default)]
     axiom_dependencies: Vec<AxiomDependency>,
+    hygiene_rules: Option<Vec<String>>,
     error: Option<String>,
 }
 
-fn decode_messages(output: &str, policy: &Policy) -> Result<Vec<RawMessage>, Failure> {
-    let raw: Raw = serde_json::from_str(output)
-        .map_err(|e| Failure::Internal(format!("invalid adapter output: {e}")))?;
+fn parse_raw(output: &str) -> Result<Raw, Failure> {
+    match serde_json::from_str::<Raw>(output) {
+        Ok(raw) => Ok(raw),
+        Err(first_error) => output
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .and_then(|line| serde_json::from_str::<Raw>(line).ok())
+            .ok_or_else(|| Failure::Internal(format!("invalid adapter output: {first_error}"))),
+    }
+}
+
+fn decode_messages(
+    output: &str,
+    policy: &Policy,
+    expected_hygiene: &[&str],
+) -> Result<Vec<RawMessage>, Failure> {
+    let raw = parse_raw(output)?;
+    match raw.protocol_version {
+        Some(PROTOCOL_VERSION) => {}
+        Some(other) => {
+            return Err(Failure::Internal(format!(
+                "adapter protocol version mismatch: expected {PROTOCOL_VERSION}, got {other}"
+            )));
+        }
+        None => {
+            return Err(Failure::Internal(
+                "invalid adapter output: missing ProtocolVersion".into(),
+            ));
+        }
+    }
     if let Some(error) = raw.error {
         return Err(Failure::Input(error));
     }
     let mut messages = raw.messages.ok_or_else(|| {
         Failure::Internal("invalid adapter output: missing Messages or Error".into())
     })?;
+    let hygiene_matches = match raw.hygiene_rules {
+        Some(mut actual) => {
+            actual.sort();
+            let mut expected: Vec<&str> = expected_hygiene.to_vec();
+            expected.sort();
+            actual.len() == expected.len() && actual.iter().map(String::as_str).eq(expected)
+        }
+        None => expected_hygiene.is_empty(),
+    };
+    if !hygiene_matches {
+        return Err(Failure::Internal(
+            "invalid adapter output: evaluated HygieneRules do not match request".into(),
+        ));
+    }
     messages.extend(
         raw.axiom_dependencies
             .into_iter()
@@ -499,7 +545,7 @@ impl Session {
         let output = self
             .adapter
             .run_with_hygiene(&self.file_name, source, &hygiene_rules)?;
-        let messages = decode_messages(&output, policy)?;
+        let messages = decode_messages(&output, policy, &hygiene_rules)?;
         let lines = LineIndex::new(source);
         let mut diagnostics: Vec<Diagnostic> = messages
             .into_iter()
@@ -537,8 +583,20 @@ impl Session {
             })
             .collect();
         diagnostics.sort_by(|a, b| {
-            let key = |d: &Diagnostic| (d.range.start.offset, d.range.end.offset);
-            key(a).cmp(&key(b)).then_with(|| a.rule.cmp(&b.rule))
+            (
+                a.range.start.offset,
+                a.range.end.offset,
+                a.rule.as_str(),
+                a.severity,
+                a.message.as_str(),
+            )
+                .cmp(&(
+                    b.range.start.offset,
+                    b.range.end.offset,
+                    b.rule.as_str(),
+                    b.severity,
+                    b.message.as_str(),
+                ))
         });
         Ok(diagnostics)
     }
@@ -738,18 +796,68 @@ mod tests {
     fn missing_adapter_payload_is_not_a_clean_result() {
         let policy = Policy::new(Vec::new(), None);
         assert!(matches!(
-            decode_messages("{}", &policy),
+            decode_messages("{}", &policy, &[]),
+            Err(Failure::Internal(_))
+        ));
+        assert!(matches!(
+            decode_messages(r#"{"Messages":[]}"#, &policy, &[]),
+            Err(Failure::Internal(_))
+        ));
+        assert!(matches!(
+            decode_messages(r#"{"ProtocolVersion":2,"Messages":[]}"#, &policy, &[]),
+            Err(Failure::Internal(_))
+        ));
+        assert!(matches!(
+            decode_messages(r#"{"ProtocolVersion":1}"#, &policy, &[]),
             Err(Failure::Internal(_))
         ));
         assert!(
-            decode_messages(r#"{"Messages":[]}"#, &policy)
+            decode_messages(r#"{"ProtocolVersion":1,"Messages":[]}"#, &policy, &[])
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            decode_messages(
+                "plugin noise\n{\"ProtocolVersion\":1,\"Messages\":[]}\n",
+                &policy,
+                &[],
+            )
+            .unwrap()
+            .is_empty()
+        );
         assert!(matches!(
-            decode_messages(r#"{"Error":"unknown option"}"#, &policy),
+            decode_messages(
+                r#"{"ProtocolVersion":1,"Error":"unknown option"}"#,
+                &policy,
+                &[],
+            ),
             Err(Failure::Input(error)) if error == "unknown option"
         ));
+        assert!(matches!(
+            decode_messages(
+                r#"{"ProtocolVersion":1,"Messages":[]}"#,
+                &policy,
+                &[CUSTOM_AXIOM],
+            ),
+            Err(Failure::Internal(_))
+        ));
+        assert!(matches!(
+            decode_messages(
+                r#"{"ProtocolVersion":1,"Messages":[],"HygieneRules":["leankeel.unsafeDecl"]}"#,
+                &policy,
+                &[CUSTOM_AXIOM],
+            ),
+            Err(Failure::Internal(_))
+        ));
+        assert!(
+            decode_messages(
+                r#"{"ProtocolVersion":1,"Messages":[],"HygieneRules":["leankeel.customAxiom"]}"#,
+                &policy,
+                &[CUSTOM_AXIOM],
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]

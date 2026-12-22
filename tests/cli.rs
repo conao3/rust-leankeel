@@ -956,3 +956,192 @@ fn paths_report_an_internal_failure_with_255() {
     assert_eq!(report["Files"][1]["Path"], "tests/fixtures/Sample.lean");
     assert!(report["Files"][1]["Error"].is_string());
 }
+
+fn write_fake_adapter(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = dir.join(format!(".{name}.tmp"));
+    let target = dir.join(name);
+    std::fs::write(&tmp, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&tmp, &target).unwrap();
+    target
+}
+
+fn leankeel_with_adapter(dir: &Path, adapter: &Path, args: &[&str]) -> Run {
+    let output = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+        .args(args)
+        .current_dir(dir)
+        .env("HOME", std::env::temp_dir())
+        .env("LEANKEEL_ADAPTER", adapter)
+        .output()
+        .unwrap();
+    Run {
+        code: output.status.code().unwrap(),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+#[test]
+fn stdout_noise_in_extension_does_not_corrupt_adapter_json() {
+    let dir = workspace("stdout-noise");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/extension"),
+        &dir,
+    );
+    std::fs::write(
+        dir.join("Ext/Noisy.lean"),
+        "initialize IO.println \"initializer stdout noise\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Ext/Check.lean"),
+        "import Lean\nimport Ext.Noisy\n#eval IO.println \"eval stdout noise\"\nrun_cmd Lean.Elab.Command.liftCoreM (show Lean.CoreM Unit from IO.println \"runcmd stdout noise\")\ndef noisyFn (x y : Nat) : Nat := x\n",
+    )
+    .unwrap();
+
+    let run = leankeel_in(
+        &dir,
+        &["source", "check-source", "--file", "Ext/Check.lean"],
+        "",
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(rules(&run.json()), ["linter.unusedVariables"]);
+
+    let run = leankeel_in(
+        &dir,
+        &[
+            "source",
+            "fix-source",
+            "--file",
+            "Ext/Check.lean",
+            "--write",
+        ],
+        "",
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(run.json()["Summary"]["Applied"], 1);
+    assert!(
+        std::fs::read_to_string(dir.join("Ext/Check.lean"))
+            .unwrap()
+            .contains("def noisyFn (x _y : Nat) : Nat := x")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn protocol_version_and_hygiene_rules_are_verified() {
+    let dir = workspace("protocol-version");
+    let wrong_version = write_fake_adapter(
+        &dir,
+        "wrong-version.sh",
+        "cat >/dev/null\nprintf '%s\\n' '{\"ProtocolVersion\":2,\"Messages\":[]}'",
+    );
+    let run = leankeel_with_adapter(
+        &dir,
+        &wrong_version,
+        &["source", "check-source", "--source", "def a : Nat := 1\n"],
+    );
+    assert_eq!(run.code, 255, "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        run.stderr.contains("protocol version"),
+        "unexpected stderr: {}",
+        run.stderr
+    );
+
+    let missing_hygiene = write_fake_adapter(
+        &dir,
+        "missing-hygiene.sh",
+        "cat >/dev/null\nprintf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[]}'",
+    );
+    std::fs::write(
+        dir.join("leankeel.toml"),
+        "[rules]\n\"leankeel.customAxiom\" = \"warn\"\n",
+    )
+    .unwrap();
+    let run = leankeel_with_adapter(
+        &dir,
+        &missing_hygiene,
+        &["source", "check-source", "--source", "def a : Nat := 1\n"],
+    );
+    assert_eq!(run.code, 255, "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        run.stderr.contains("HygieneRules"),
+        "unexpected stderr: {}",
+        run.stderr
+    );
+    std::fs::remove_file(dir.join("leankeel.toml")).unwrap();
+
+    let project_dir = dir.join("proj");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/project"),
+        &project_dir,
+    );
+    let inspect_parent = write_fake_adapter(
+        &dir,
+        "inspect-parent.sh",
+        "cat >/dev/null\nparent=$(ps -o comm= -p $PPID 2>/dev/null | tr -d '[:space:]')\nprintf '{\"ProtocolVersion\":1,\"Messages\":[{\"Kind\":\"test.env\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"End\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"Message\":\"parent=%s lean_path=%s\",\"Text\":\"parent=%s\",\"Fixes\":[]},{\"Kind\":\"test.env\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"End\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"Message\":\"alpha\",\"Text\":\"alpha\",\"Fixes\":[]}]}' \"$parent\" \"${LEAN_PATH:+set}\" \"$parent\"",
+    );
+    let run = leankeel_with_adapter(
+        &project_dir,
+        &inspect_parent,
+        &["source", "check-source", "--source", "def a : Nat := 1\n"],
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    let diagnostics = report["Diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0]["Message"], "alpha");
+    let second = diagnostics[1]["Message"].as_str().unwrap();
+    assert!(second.contains("parent=leankeel"), "{second}");
+    assert!(second.contains("lean_path=set"), "{second}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hygiene_order_is_deterministic_and_trace_hints_are_stripped() {
+    let trace_source = "import Lean\nopen Lean in\nrun_cmd logWarning (.trace { cls := `test } (m!\"header\" ++ .tagged `hint m!\" hidden1\") #[m!\"child\" ++ .tagged `hint m!\" hidden2\"])\n";
+    let text_run = leankeel(&[
+        "--output",
+        "text",
+        "source",
+        "check-source",
+        "--source",
+        trace_source,
+    ]);
+    assert_eq!(text_run.code, 0, "{}\n{}", text_run.stdout, text_run.stderr);
+    assert!(!text_run.stdout.contains("hidden1"), "{}", text_run.stdout);
+    assert!(!text_run.stdout.contains("hidden2"), "{}", text_run.stdout);
+    let json_report = check(trace_source);
+    let raw_msg = json_report["Diagnostics"][0]["Message"].as_str().unwrap();
+    assert!(
+        raw_msg.contains("hidden1") && raw_msg.contains("hidden2"),
+        "{raw_msg}"
+    );
+
+    let dir = workspace("hygiene-diamond");
+    std::fs::write(
+        dir.join("leankeel.toml"),
+        "[rules]\n\"leankeel.nonStandardAxiom\" = \"warn\"\n[axioms]\nallow = []\n",
+    )
+    .unwrap();
+    let diamond = "axiom rootAx : True\ntheorem branchB : True := rootAx\ntheorem branchC : True := rootAx\ntheorem leafA : True ∧ True := ⟨branchB, branchC⟩\n";
+    let run = leankeel_in(&dir, &["source", "check-source", "--source", diamond], "");
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    let messages: Vec<_> = report["Diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["Message"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "Declaration 'branchB' depends on disallowed axioms: rootAx.",
+            "Declaration 'branchC' depends on disallowed axioms: rootAx.",
+            "Declaration 'leafA' depends on disallowed axioms: rootAx.",
+        ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

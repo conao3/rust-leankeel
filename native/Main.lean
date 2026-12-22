@@ -4,6 +4,17 @@ open Lean Elab
 
 namespace Leankeel
 
+def protocolVersion : Nat := 1
+
+def nullStream : IO.FS.Stream := {
+  flush := pure ()
+  read := fun _ => pure ByteArray.empty
+  write := fun _ => pure ()
+  getLine := pure ""
+  putStr := fun _ => pure ()
+  isTty := pure false
+}
+
 structure Request where
   fileName : String
   source : String
@@ -12,6 +23,9 @@ structure Request where
   hygieneRules : Array String := #[]
 
 def Request.ofJson (json : Json) : Except String Request := do
+  let version ← json.getObjValAs? Nat "ProtocolVersion"
+  if version != protocolVersion then
+    throw s!"unsupported protocol version {version} (expected {protocolVersion})"
   let fileName ← json.getObjValAs? String "FileName"
   let source ← json.getObjValAs? String "Source"
   let options := (json.getObjVal? "Options").toOption.getD (Json.mkObj [])
@@ -49,6 +63,7 @@ partial def withoutHints : MessageData → MessageData
   | .withNamingContext context message => .withNamingContext context (withoutHints message)
   | .ofOriginatingSyntax origin message => .ofOriginatingSyntax origin (withoutHints message)
   | .ofWidget widget message => .ofWidget widget (withoutHints message)
+  | .trace data header children => .trace data (withoutHints header) (children.map withoutHints)
   | message => message
 
 def severity : MessageSeverity → String
@@ -128,10 +143,51 @@ def hygieneMessage (kind text : String) (start stop : Json) : Json :=
     ("Kind", kind), ("Severity", "warning"), ("Start", start), ("End", stop),
     ("Message", text), ("Text", text), ("Fixes", Json.arr #[])]
 
+partial def collectAxiomsMemo (env : Environment) (cache : IO.Ref (NameMap (Array Name)))
+    (c : Name) : CoreM (Array Name) := do
+  if let some axs := (← cache.get).find? c then
+    return axs
+  if (env.getModuleIdxFor? c).isSome then
+    let axs ← collectAxioms c
+    cache.modify (fun m => m.insert c axs)
+    return axs
+  cache.modify (fun m => m.insert c #[])
+  let collectExpr (e : Expr) : CoreM NameSet := do
+    let mut acc : NameSet := {}
+    for u in e.getUsedConstants do
+      for ax in (← collectAxiomsMemo env cache u) do
+        acc := acc.insert ax
+    return acc
+  let merge (a b : NameSet) : NameSet := Id.run do
+    let mut acc := a
+    for x in b do
+      acc := acc.insert x
+    return acc
+  let collected : NameSet ← match env.checked.get.find? c with
+    | some (.axiomInfo v) => pure ((← collectExpr v.type).insert c)
+    | some (.defnInfo v) => pure (merge (← collectExpr v.type) (← collectExpr v.value))
+    | some (.thmInfo v) => pure (merge (← collectExpr v.type) (← collectExpr v.value))
+    | some (.opaqueInfo v) => pure (merge (← collectExpr v.type) (← collectExpr v.value))
+    | some (.quotInfo _) => pure {}
+    | some (.ctorInfo v) => collectExpr v.type
+    | some (.recInfo v) => collectExpr v.type
+    | some (.inductInfo v) => do
+      let mut acc ← collectExpr v.type
+      for ctor in v.ctors do
+        for ax in (← collectAxiomsMemo env cache ctor) do
+          acc := acc.insert ax
+      pure acc
+    | none => pure {}
+  let mut arr := #[]
+  for ax in collected do
+    arr := arr.push ax
+  let result := arr.qsort Name.lt
+  cache.modify (fun m => m.insert c result)
+  return result
+
 def hygiene (map : FileMap) (rules : Array String) : CoreM (Array Json × Array Json) := do
   let env ← getEnv
-  let mut messages := #[]
-  let mut dependencies := #[]
+  let mut decls : Array (String × Name × Name × ConstantInfo) := #[]
   for (name, info) in env.constants.map₂ do
     let userName := privateToUserName name
     if userName.isInternalDetail || name.hasMacroScopes || isReservedName env name ||
@@ -139,6 +195,13 @@ def hygiene (map : FileMap) (rules : Array String) : CoreM (Array Json × Array 
       continue
     if let .recInfo _ := info then
       continue
+    decls := decls.push (toString userName, name, userName, info)
+  decls := decls.qsort fun a b =>
+    if a.1 != b.1 then a.1 < b.1 else Name.lt a.2.1 b.2.1
+  let axiomCache ← IO.mkRef ({} : NameMap (Array Name))
+  let mut messages := #[]
+  let mut dependencies := #[]
+  for (_, name, userName, info) in decls do
     let isAxiom := match info with
       | .axiomInfo _ => true
       | _ => false
@@ -148,7 +211,10 @@ def hygiene (map : FileMap) (rules : Array String) : CoreM (Array Json × Array 
     let implementedBy := if rules.contains "leankeel.implementedBy" then
       Lean.Compiler.getImplementedBy? env name else none
     let axioms ← if !isAxiom && rules.contains "leankeel.nonStandardAxiom" then
-      tryCatchRuntimeEx (collectAxioms name) (fun _ => pure #[])
+      let saved ← axiomCache.get
+      tryCatchRuntimeEx (collectAxiomsMemo env axiomCache name) fun _ => do
+        axiomCache.set saved
+        pure #[]
     else pure #[]
     unless customAxiom || unsafeDecl || externDecl || implementedBy.isSome || !axioms.isEmpty do
       continue
@@ -197,7 +263,10 @@ def analyze (request : Request) : IO Json := do
     | none => processHeader header initial messages inputCtx
   if messages.hasErrors then
     let messages ← messages.toList.mapM (message map #[])
-    return Json.mkObj [("Messages", Json.arr messages.toArray)]
+    return Json.mkObj [
+      ("ProtocolVersion", protocolVersion),
+      ("Messages", Json.arr messages.toArray),
+      ("HygieneRules", toJson request.hygieneRules)]
   let package ← Lean.Language.Lean.reparseOptions package
   let requested ← Lean.Language.Lean.reparseOptions requested
   let options := package.mergeBy (fun _ _ value => value) requested
@@ -212,8 +281,10 @@ def analyze (request : Request) : IO Json := do
     (hygiene map request.hygieneRules).toIO' { fileName := request.fileName, fileMap := map }
       { env := state.commandState.env.setExporting false }
   return Json.mkObj [
+    ("ProtocolVersion", protocolVersion),
     ("Messages", Json.arr (messages.toArray ++ hygieneMessages)),
-    ("AxiomDependencies", Json.arr dependencies)]
+    ("AxiomDependencies", Json.arr dependencies),
+    ("HygieneRules", toJson request.hygieneRules)]
 
 end Leankeel
 
@@ -227,8 +298,12 @@ unsafe def main : IO UInt32 := do
     IO.eprintln s!"invalid request: {error}"
     return 1
   | .ok request =>
-    let result ← (Leankeel.analyze request).toBaseIO
+    let result ← IO.withStdin Leankeel.nullStream <| IO.withStdout Leankeel.nullStream <|
+      (Leankeel.analyze request).toBaseIO
     match result with
     | .ok result => IO.println result.compress
-    | .error error => IO.println (Json.mkObj [("Error", toString error)]).compress
+    | .error error =>
+      IO.println (Json.mkObj [
+        ("ProtocolVersion", Leankeel.protocolVersion),
+        ("Error", toString error)]).compress
     return 0
