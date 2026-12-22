@@ -37,8 +37,8 @@ Deterministic decisions that do not depend on I/O are Lean definitions with theo
 The 44 theorems across the three blocks are categorized into three classes:
 1. **Independent property** (33 theorems): invariants, conservation laws, ordering, multi-edit
    accumulation, span-width preservation, and cross-definition equivalences.
-2. **Definitional equivalence** (11 theorems): boolean-to-proposition rewrites (`↔`) and branch
-   characterizations that double-check rule tables.
+2. **Definitional equivalence** (11 theorems): boolean-to-proposition rewrites (`↔`), recurrence
+   unfoldings, and branch characterizations that double-check definitions and rule tables.
 3. **Concrete check** (0 theorems): variable-free ground evaluations (`rfl` / `decide` on a single
    input).
 
@@ -48,9 +48,9 @@ The 44 theorems across the three blocks are categorized into three classes:
 | `src/plan.rs` | `disjointOrderedFrom_iff` | Definitional equivalence | Non-overlapping span ordering unfolds to cursor ordering, valid width, and ordered tail. |
 | `src/plan.rs` | `chosenFrom_acc` | Independent property | The tail-recursive `chosenFrom` accumulator prepends `acc.reverse` to the empty-accumulator run. |
 | `src/plan.rs` | `piecesFrom_acc` | Independent property | The tail-recursive `piecesFrom` accumulator prepends `acc.reverse` to the empty-accumulator run. |
-| `src/plan.rs` | `chosenFrom_cons` | Independent property | `chosenFrom` with an empty accumulator satisfies the structural head-step recurrence. |
-| `src/plan.rs` | `piecesFrom_cons` | Independent property | `piecesFrom` with an empty accumulator satisfies the structural head-step recurrence. |
-| `src/plan.rs` | `pieces_nil` | Independent property | With zero edits, the whole source is kept for every length. |
+| `src/plan.rs` | `chosenFrom_cons` | Definitional equivalence | `chosenFrom` with an empty accumulator unfolds to the structural head-step recurrence. |
+| `src/plan.rs` | `piecesFrom_cons` | Definitional equivalence | `piecesFrom` with an empty accumulator unfolds to the structural head-step recurrence. |
+| `src/plan.rs` | `pieces_nil` | Definitional equivalence | With zero edits, the whole source is kept for every length. |
 | `src/plan.rs` | `piecesFrom_valid` | Independent property | Every kept slice has ordered endpoints within the source. |
 | `src/plan.rs` | `kept_plus_removed` | Independent property | Kept and removed lengths add up to the unprocessed source length. |
 | `src/plan.rs` | `inserted_eq_chosen` | Independent property | The planner's inserted indices match its selected edits at every cursor and index. |

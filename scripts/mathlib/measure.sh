@@ -8,6 +8,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
+# shellcheck source=scripts/mathlib/env.sh
 . "$here/env.sh"
 work=$(cd "${1:?usage: measure.sh WORKDIR OUT.jsonl [SHARD SHARDS]}" && pwd)
 out=${2:?usage: measure.sh WORKDIR OUT.jsonl [SHARD SHARDS]}
@@ -64,7 +65,18 @@ one() {
 }
 export -f one
 
+# shellcheck disable=SC2016
 git -C "$mathlib" ls-files -z 'Mathlib/*.lean' | LC_ALL=C sort -z \
-  | awk -v RS='\0' -v ORS='\0' -v s="$shard" -v n="$shards" -v l="${LIMIT:-0}" \
-      '(NR - 1) % n == s && (l == 0 || ++c <= l)' \
+  | {
+      i=0
+      c=0
+      l=${LIMIT:-0}
+      while IFS= read -r -d '' f; do
+        if (( i % shards == shard )) && (( l == 0 || c < l )); then
+          printf '%s\0' "$f"
+          c=$((c + 1))
+        fi
+        i=$((i + 1))
+      done
+    } \
   | xargs -0 -r -P "${JOBS:-$(nproc)}" -n 1 bash -c 'one "$1"' _ >"$out"
