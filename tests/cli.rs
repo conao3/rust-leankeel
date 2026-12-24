@@ -946,7 +946,7 @@ fn crlf_source_is_fixed_at_the_right_offsets() {
     let multiline_adapter = write_fake_adapter(
         &dir,
         "multiline-crlf.sh",
-        "req=$(cat)\nif printf '%s' \"$req\" | grep -q 'oldCall'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[{\"Kind\":\"Lean.Linter.deprecatedAttr\",\"Severity\":\"warning\",\"Start\":{\"Line\":2,\"Column\":15,\"Offset\":0},\"End\":{\"Line\":2,\"Column\":22,\"Offset\":0},\"Message\":\"deprecated\",\"Text\":\"deprecated\",\"Fixes\":[{\"Title\":\"Try this\",\"NewText\":\"newCall\\n  arg\",\"Start\":{\"Line\":2,\"Column\":15,\"Offset\":0},\"End\":{\"Line\":2,\"Column\":22,\"Offset\":0}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[]}'\nfi",
+        "IFS= read -r req\nif printf '%s' \"$req\" | grep -q 'oldCall'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[{\"Kind\":\"Lean.Linter.deprecatedAttr\",\"Severity\":\"warning\",\"Start\":{\"Line\":2,\"Column\":15,\"Offset\":0},\"End\":{\"Line\":2,\"Column\":22,\"Offset\":0},\"Message\":\"deprecated\",\"Text\":\"deprecated\",\"Fixes\":[{\"Title\":\"Try this\",\"NewText\":\"newCall\\n  arg\",\"Start\":{\"Line\":2,\"Column\":15,\"Offset\":0},\"End\":{\"Line\":2,\"Column\":22,\"Offset\":0}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[]}'\nfi",
     );
     let crlf_multi = "-- header\r\ndef x : Nat := oldCall\r\n";
     let run = leankeel_with_adapter(
@@ -1067,7 +1067,7 @@ fn protocol_version_and_hygiene_rules_are_verified() {
     let wrong_version = write_fake_adapter(
         &dir,
         "wrong-version.sh",
-        "cat >/dev/null\nprintf '%s\\n' '{\"ProtocolVersion\":2,\"Messages\":[]}'",
+        "read -r _request\nprintf '%s\\n' '{\"ProtocolVersion\":2,\"Axioms\":[],\"Messages\":[]}'",
     );
     let run = leankeel_with_adapter(
         &dir,
@@ -1084,7 +1084,7 @@ fn protocol_version_and_hygiene_rules_are_verified() {
     let missing_hygiene = write_fake_adapter(
         &dir,
         "missing-hygiene.sh",
-        "cat >/dev/null\nprintf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[]}'",
+        "read -r _request\nprintf '%s\\n' '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[]}'",
     );
     std::fs::write(
         dir.join("leankeel.toml"),
@@ -1112,7 +1112,7 @@ fn protocol_version_and_hygiene_rules_are_verified() {
     let inspect_parent = write_fake_adapter(
         &dir,
         "inspect-parent.sh",
-        "cat >/dev/null\nparent=$(ps -o comm= -p $PPID 2>/dev/null | tr -d '[:space:]')\nprintf '{\"ProtocolVersion\":1,\"Messages\":[{\"Kind\":\"test.env\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"End\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"Message\":\"parent=%s lean_path=%s\",\"Text\":\"parent=%s\",\"Fixes\":[]},{\"Kind\":\"test.env\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"End\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"Message\":\"alpha\",\"Text\":\"alpha\",\"Fixes\":[]}]}' \"$parent\" \"${LEAN_PATH:+set}\" \"$parent\"",
+        "if [ \"$1\" = --lean-version ]; then echo 4.35.0; exit; fi\nread -r _request\nparent=$(basename \"$(ps -o comm= -p $PPID 2>/dev/null | tr -d '[:space:]')\")\nprintf '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[{\"Kind\":\"test.env\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"End\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"Message\":\"parent=%s lean_path=%s\",\"Text\":\"parent=%s\",\"Fixes\":[]},{\"Kind\":\"test.env\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"End\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"Message\":\"alpha\",\"Text\":\"alpha\",\"Fixes\":[]}]}' \"$parent\" \"${LEAN_PATH:+set}\" \"$parent\"",
     );
     let run = leankeel_with_adapter(
         &project_dir,
@@ -1222,7 +1222,7 @@ fn write_atomic_preserves_permissions_symlinks_and_detects_concurrent_edits() {
         &dir,
         "mutating-adapter.sh",
         &format!(
-            "req=$(cat)\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf 'def f : Nat := 999\\n' > '{}'\n  printf '%s\\n' '{{\"ProtocolVersion\":1,\"Messages\":[{{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{{\"Line\":1,\"Column\":9,\"Offset\":9}},\"End\":{{\"Line\":1,\"Column\":10,\"Offset\":10}},\"Message\":\"unused\",\"Text\":\"unused\",\"Fixes\":[{{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{{\"Line\":1,\"Column\":9,\"Offset\":9}},\"End\":{{\"Line\":1,\"Column\":10,\"Offset\":10}}}}]}}]}}'\nelse\n  printf '%s\\n' '{{\"ProtocolVersion\":1,\"Messages\":[]}}'\nfi",
+            "IFS= read -r req\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf 'def f : Nat := 999\\n' > '{}'\n  printf '%s\\n' '{{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[{{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{{\"Line\":1,\"Column\":9,\"Offset\":9}},\"End\":{{\"Line\":1,\"Column\":10,\"Offset\":10}},\"Message\":\"unused\",\"Text\":\"unused\",\"Fixes\":[{{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{{\"Line\":1,\"Column\":9,\"Offset\":9}},\"End\":{{\"Line\":1,\"Column\":10,\"Offset\":10}}}}]}}]}}'\nelse\n  printf '%s\\n' '{{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[]}}'\nfi",
             target.display()
         ),
     );
@@ -1272,7 +1272,7 @@ fn write_atomic_preserves_permissions_symlinks_and_detects_concurrent_edits() {
     let noop_fix_adapter = write_fake_adapter(
         &dir,
         "ro-fix.sh",
-        "req=$(cat)\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14},\"Message\":\"unused\",\"Text\":\"unused\",\"Fixes\":[{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[]}'\nfi",
+        "IFS= read -r req\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14},\"Message\":\"unused\",\"Text\":\"unused\",\"Fixes\":[{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[]}'\nfi",
     );
     let run = leankeel_with_adapter(
         &dir,
@@ -1444,7 +1444,7 @@ fn flag_overrides_conflicts_and_broken_pipe_follow_cli_contract() {
     let quick_adapter = write_fake_adapter(
         &dir,
         "quick-fix.sh",
-        "req=$(cat)\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14},\"Message\":\"unused\",\"Text\":\"unused\",\"Fixes\":[{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[]}'\nfi",
+        "IFS= read -r req\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14},\"Message\":\"unused\",\"Text\":\"unused\",\"Fixes\":[{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{\"Line\":1,\"Column\":13,\"Offset\":13},\"End\":{\"Line\":1,\"Column\":14,\"Offset\":14}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[]}'\nfi",
     );
 
     // --write --no-write --check resolves to check=true, write=false (allowed, exits 254 on change).
@@ -1773,7 +1773,7 @@ fn fake_adapter_failures_and_cli_output_and_traversal_edges() {
     let exit_fail = write_fake_adapter(
         &dir,
         "exit-fail.sh",
-        "cat >/dev/null\necho 'boom' >&2\nexit 7",
+        "read -r _request\necho 'boom' >&2\nexit 7",
     );
     let run = leankeel_with_adapter(
         &dir,
@@ -1786,7 +1786,7 @@ fn fake_adapter_failures_and_cli_output_and_traversal_edges() {
     let bad_json = write_fake_adapter(
         &dir,
         "bad-json.sh",
-        "cat >/dev/null\nprintf '%s\\n' 'not-json'",
+        "read -r _request\nprintf '%s\\n' 'not-json'",
     );
     let run = leankeel_with_adapter(
         &dir,
@@ -1806,7 +1806,7 @@ fn fake_adapter_failures_and_cli_output_and_traversal_edges() {
     let warn_adapter = write_fake_adapter(
         &dir,
         "warn-adapter.sh",
-        "req=$(cat)\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":9,\"Offset\":9},\"End\":{\"Line\":1,\"Column\":10,\"Offset\":10},\"Message\":\"unused y\",\"Text\":\"unused y\",\"Fixes\":[{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{\"Line\":1,\"Column\":9,\"Offset\":9},\"End\":{\"Line\":1,\"Column\":10,\"Offset\":10}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Messages\":[]}'\nfi",
+        "IFS= read -r req\nif printf '%s' \"$req\" | grep -q '(x y : Nat)'; then\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[{\"Kind\":\"linter.unusedVariables\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":9,\"Offset\":9},\"End\":{\"Line\":1,\"Column\":10,\"Offset\":10},\"Message\":\"unused y\",\"Text\":\"unused y\",\"Fixes\":[{\"Title\":\"Try this: _y\",\"NewText\":\"_y\",\"Start\":{\"Line\":1,\"Column\":9,\"Offset\":9},\"End\":{\"Line\":1,\"Column\":10,\"Offset\":10}}]}]}'\nelse\n  printf '%s\\n' '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[]}'\nfi",
     );
 
     let file_arg = format!("file://{}", sample_file.display());
@@ -1926,4 +1926,510 @@ fn fake_adapter_failures_and_cli_output_and_traversal_edges() {
     }
 
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Runs leankeel with extra variables; `None` removes one.
+fn leankeel_env(dir: &Path, vars: &[(&str, Option<&str>)], args: &[&str]) -> Run {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_leankeel"));
+    command
+        .args(args)
+        .current_dir(dir)
+        .env("HOME", std::env::temp_dir())
+        .stdin(Stdio::null());
+    for (name, value) in vars {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    let output = command.output().unwrap();
+    Run {
+        code: output.status.code().unwrap(),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+fn real_adapter() -> PathBuf {
+    std::fs::canonicalize(std::env::var_os("LEANKEEL_ADAPTER").unwrap()).unwrap()
+}
+
+/// An adapter that logs each start to `starts` and then runs the real one.
+fn counting_adapter(dir: &Path) -> PathBuf {
+    write_fake_adapter(
+        dir,
+        "counting.sh",
+        &format!(
+            "[ \"$1\" = --lean-version ] || echo start >> '{}'\nexec '{}' \"$@\"",
+            dir.join("starts").display(),
+            real_adapter().display()
+        ),
+    )
+}
+
+fn take_starts(dir: &Path) -> usize {
+    let starts = std::fs::read_to_string(dir.join("starts")).unwrap_or_default();
+    let _ = std::fs::remove_file(dir.join("starts"));
+    starts.lines().count()
+}
+
+fn message_json(kind: &str, text: &str, fixes: &str) -> String {
+    format!(
+        r#"{{"Kind":"{kind}","Severity":"warning","Start":{{"Line":1,"Column":0}},"End":{{"Line":1,"Column":1}},"Message":"{text}","Text":"{text}","Fixes":[{fixes}]}}"#
+    )
+}
+
+const FIRST_BYTE_FIX: &str =
+    r#"{"Title":"first","NewText":"z","Start":{"Line":1,"Column":0},"End":{"Line":1,"Column":1}}"#;
+
+#[test]
+fn fix_source_over_paths_needs_write_or_check() {
+    let dir = workspace("paths-mode");
+    std::fs::write(dir.join("A.lean"), UNUSED_VARIABLE).unwrap();
+    for extra in [
+        &[][..],
+        &["--write", "--no-write"],
+        &["--check", "--no-check"],
+    ] {
+        let mut args = vec!["source", "fix-source", "--paths", "A.lean"];
+        args.extend(extra);
+        let run = leankeel_in(&dir, &args, "");
+        assert_eq!(run.code, 252, "{}\n{}", run.stdout, run.stderr);
+        assert_eq!(run.json()["Kind"], "usage");
+        assert!(run.stderr.contains("--write or --check"), "{}", run.stderr);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn single_input_fixes_print_what_remains_and_a_summary() {
+    let dir = workspace("fix-output");
+    let source = format!("{UNUSED_VARIABLE}theorem open' : 1 = 2 := sorry\n");
+    let file = dir.join("A.lean");
+    std::fs::write(&file, &source).unwrap();
+    let fix = |output: &str, extra: &[&str]| {
+        let mut args = vec![
+            "--output",
+            output,
+            "source",
+            "fix-source",
+            "--file",
+            "A.lean",
+        ];
+        args.extend(extra);
+        leankeel_in(&dir, &args, "")
+    };
+
+    let table = fix("table", &[]);
+    assert_eq!(
+        table.stdout,
+        "Level\tRule\tLine\tColumn\tFixes\tMessage\nwarn\thasSorry\t4\t8\t0\tdeclaration uses `sorry`\n\nDeny\tWarn\tApplied\tRejected\tPath\n0\t1\t2\t0\tA.lean\n"
+    );
+    let dry = fix("text", &[]);
+    assert!(dry.stdout.starts_with("def first (x _y"), "{}", dry.stdout);
+    assert!(dry.stderr.contains("[hasSorry]"), "{}", dry.stderr);
+
+    let written = fix("text", &["--write"]);
+    assert_eq!(written.code, 0);
+    assert_eq!(
+        written.stdout,
+        "A.lean:4:8: warn [hasSorry] declaration uses `sorry`\n"
+    );
+    assert!(written.stderr.is_empty(), "{}", written.stderr);
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .starts_with("def first (x _y")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn parallel_jobs_keep_the_order_of_the_input() {
+    let dir = workspace("jobs");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/project"),
+        &dir,
+    );
+    let check = |jobs: &str| {
+        let args = [
+            "source",
+            "check-source",
+            "--jobs",
+            jobs,
+            "--paths",
+            "Keel.lean",
+            "Missing.lean",
+            "Keel",
+        ];
+        leankeel_in(&dir, &args, "")
+    };
+    let serial = check("1");
+    let parallel = check("3");
+    assert_eq!(serial.code, 254);
+    assert_eq!(parallel.code, 254);
+    assert_eq!(serial.json(), parallel.json());
+    assert_eq!(serial.json()["Summary"]["Warn"], 3);
+    assert_eq!(check("0").code, 252);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_adapter_process_serves_a_fix_unless_isolated() {
+    let dir = workspace("resident");
+    let adapter = counting_adapter(&dir);
+    let source = format!("{UNUSED_VARIABLE}\n{UNUSED_SIMP_ARG}");
+    let fix = |extra: &[&str]| {
+        let mut args = vec!["source", "fix-source", "--source", &source];
+        args.extend(extra);
+        let run = leankeel_with_adapter(&dir, &adapter, &args);
+        assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+        (run.json(), take_starts(&dir))
+    };
+    let (resident, starts) = fix(&[]);
+    assert_eq!(starts, 1);
+    let (isolated, isolated_starts) = fix(&["--isolate"]);
+    assert!(isolated_starts > 1, "{isolated_starts}");
+    assert_eq!(resident, isolated);
+    assert_eq!(resident["Summary"]["Applied"], 4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_adapter_reuses_imports_only_for_the_same_header() {
+    let request = |source: &str| {
+        serde_json::json!({
+            "ProtocolVersion": 1, "FileName": "A.lean", "Source": source,
+            "Options": {}, "Setup": null, "HygieneRules": [], "CollectAxioms": true,
+        })
+    };
+    let mut child = Command::new(real_adapter())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for source in [
+        "import Lean\naxiom a : 1 = 2\n",
+        "import Lean\ntheorem b : 1 = 1 := by decide\n",
+        "import Init\n",
+    ] {
+        writeln!(stdin, "{}", request(source)).unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let replies: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[0]["Axioms"], serde_json::json!(["a"]));
+    assert_eq!(replies[1]["Axioms"], serde_json::json!([]));
+    assert_eq!(replies[2]["Restart"], true);
+}
+
+#[test]
+fn a_toolchain_mismatch_is_reported_or_resolved_with_a_cached_build() {
+    let dir = workspace("toolchain");
+    std::fs::write(dir.join("lakefile.toml"), "name = \"keel\"\n").unwrap();
+    std::fs::write(dir.join("lean-toolchain"), "leanprover/lean4:v9.9.9\n").unwrap();
+    std::fs::write(dir.join("A.lean"), "def a : Nat := 1\n").unwrap();
+    let args = ["source", "check-source", "--file", "A.lean"];
+    let cache = dir.join("cache");
+    let cache_var = ("LEANKEEL_CACHE_DIR", Some(cache.to_str().unwrap()));
+
+    let run = leankeel_env(&dir, &[cache_var], &args);
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("uses Lean 9.9.9"), "{}", run.stderr);
+    assert!(run.stderr.contains("elan"), "{}", run.stderr);
+    assert!(!cache.exists());
+
+    // Stand-ins for the tools that elan selects for the project's toolchain.
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    write_fake_adapter(&bin, "lean", "echo 'Lean (version 9.9.9, Release)'");
+    let reply = format!(
+        r#"{{"ProtocolVersion":1,"HygieneRules":[],"Messages":[{}]}}"#,
+        message_json("test.built", "built", "")
+    );
+    let reply_file = dir.join("reply.json");
+    std::fs::write(&reply_file, reply).unwrap();
+    write_fake_adapter(
+        &bin,
+        "lake",
+        &format!(
+            "case \"$1\" in\nbuild)\n  test -f Main.lean && test \"$(cat lean-toolchain)\" = leanprover/lean4:v9.9.9 || exit 1\n  echo build >> '{}'\n  mkdir -p .lake/build/bin\n  printf '%s\\n' '#!/bin/sh' 'read -r _request' 'cat \"{}\"' > .lake/build/bin/leankeel-adapter\n  chmod +x .lake/build/bin/leankeel-adapter ;;\nenv) shift; exec \"$@\" ;;\nsetup-file) echo '{{}}' ;;\nesac",
+            dir.join("starts").display(),
+            reply_file.display()
+        ),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    for _ in 0..2 {
+        let run = leankeel_env(&dir, &[cache_var, ("PATH", Some(&path))], &args);
+        assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+        assert_eq!(rules(&run.json()), ["test.built"]);
+    }
+    assert_eq!(take_starts(&dir), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_fix_that_adds_an_axiom_is_rejected() {
+    let dir = workspace("axiom-guard");
+    let adapter = write_fake_adapter(
+        &dir,
+        "axioms.sh",
+        &format!(
+            "while IFS= read -r req; do\n  case \"$req\" in\n  *'\"Source\":\"ab\"'*) echo '{{\"ProtocolVersion\":1,\"Axioms\":[\"propext\"],\"Messages\":[{}]}}' ;;\n  *) echo '{{\"ProtocolVersion\":1,\"Axioms\":[\"propext\",\"sorryAx\"],\"Messages\":[]}}' ;;\n  esac\ndone",
+            message_json("linter.unusedVariables", "unused", FIRST_BYTE_FIX)
+        ),
+    );
+    let run = leankeel_with_adapter(&dir, &adapter, &["source", "fix-source", "--source", "ab"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    assert_eq!(report["Source"], "ab");
+    assert_eq!(report["Rejected"][0]["Reason"], "new-axiom");
+    assert_eq!(report["Summary"]["Fixable"], 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn undetermined_axiom_dependencies_are_a_diagnostic() {
+    let dir = workspace("undetermined");
+    std::fs::write(
+        dir.join("leankeel.toml"),
+        "[rules]\n\"leankeel.nonStandardAxiom\" = \"deny\"\n",
+    )
+    .unwrap();
+    let source = "import Lean\nopen Lean\nset_option debug.skipKernelTC true in\nrun_meta addDecl (.thmDecl { name := `ghost, levelParams := [], type := mkConst ``True, value := mkConst `missing })\ntheorem known : 1 = 1 := rfl\n";
+    let run = leankeel_in(&dir, &["source", "check-source", "--source", source], "");
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    assert_eq!(rules(&report), ["leankeel.nonStandardAxiom"]);
+    let message = report["Diagnostics"][0]["Message"].as_str().unwrap();
+    assert!(
+        message.contains("'ghost' could not be determined"),
+        "{message}"
+    );
+    assert!(message.contains("missing"), "{message}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn project_discovery_stops_at_a_repository_and_can_be_disabled() {
+    let dir = workspace("boundary");
+    std::fs::write(dir.join("lakefile.toml"), "not a lakefile").unwrap();
+    let inner = dir.join("repo/src");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join("A.lean"), "def a : Nat := 1\n").unwrap();
+    let check = |extra: &[&str]| {
+        let mut args = vec!["source", "check-source", "--file", "A.lean"];
+        args.extend(extra);
+        leankeel_in(&inner, &args, "")
+    };
+    assert_eq!(check(&[]).code, 254);
+    assert_eq!(check(&["--no-project"]).code, 0);
+    assert_eq!(check(&["--no-project", "--project-dir", "."]).code, 252);
+    // A worktree has a `.git` file instead of a directory.
+    std::fs::write(dir.join("repo/.git"), "gitdir: elsewhere\n").unwrap();
+    let run = check(&[]);
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_adapter_is_found_on_path() {
+    let dir = workspace("path-adapter");
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(real_adapter(), bin.join("leankeel-adapter")).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = leankeel_env(
+        &dir,
+        &[("LEANKEEL_ADAPTER", None), ("PATH", Some(&path))],
+        &["source", "check-source", "--source", UNUSED_SIMP_ARG],
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(run.json()["Summary"]["Warn"], 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn literal_source_uses_the_options_and_imports_of_the_project() {
+    let dir = workspace("source-setup");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/project"),
+        &dir,
+    );
+    let source = "import Keel.Basic\n\ndef undocumented : Nat := 1\n";
+    let args = ["source", "check-source", "--source", source];
+    let run = leankeel_in(&dir, &args, "");
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(rules(&run.json()), ["linter.missingDocs"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unknown_own_rules_are_errors_and_settings_without_effect_warn_once() {
+    let dir = workspace("rule-names");
+    for name in ["A.lean", "B.lean"] {
+        std::fs::write(dir.join(name), "def a : Nat := 1\n").unwrap();
+    }
+    let config = dir.join("leankeel.toml");
+    for text in [
+        "[rules]\n\"leankeel.customAxioms\" = \"deny\"\n",
+        "[fix]\nrules = [\"lean.trythis\"]\n",
+    ] {
+        std::fs::write(&config, text).unwrap();
+        let run = leankeel_in(&dir, &["source", "check-source", "--file", "A.lean"], "");
+        assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+        assert!(run.stderr.contains("unknown rule"), "{}", run.stderr);
+        assert_eq!(run.json()["Kind"], "input");
+    }
+    std::fs::write(
+        &config,
+        "[rules]\n\"lean.error\" = \"allow\"\n\"linter.unknownElsewhere\" = \"deny\"\n\n[axioms]\nallow = []\n",
+    )
+    .unwrap();
+    let fix = |rule: &str| {
+        let args = [
+            "source",
+            "fix-source",
+            "--check",
+            "--paths",
+            "A.lean",
+            "B.lean",
+            "--rules",
+            rule,
+        ];
+        leankeel_in(&dir, &args, "")
+    };
+    assert_eq!(fix("leankeel.nope").code, 254);
+    let run = fix("hasSorry");
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    for part in ["lean.error", "hasSorry", "[axioms] allow"] {
+        assert_eq!(run.stderr.matches(part).count(), 1, "{}", run.stderr);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failures_are_json_with_a_kind() {
+    let run = leankeel(&["source", "check-source", "--file", "/nonexistent/A.lean"]);
+    assert_eq!(run.code, 254);
+    assert_eq!(run.json()["Kind"], "input");
+    assert!(run.json()["Error"].as_str().unwrap().contains("A.lean"));
+
+    let run = leankeel(&["source", "check-source", "--paths", "/nonexistent/A.lean"]);
+    assert_eq!(run.json()["Files"][0]["Kind"], "input");
+
+    let run = leankeel_with_adapter(
+        Path::new("."),
+        Path::new("/nonexistent/leankeel-adapter"),
+        &["source", "check-source", "--source", ""],
+    );
+    assert_eq!(run.code, 255);
+    assert_eq!(run.json()["Kind"], "internal");
+
+    let run = leankeel(&["source", "check-source", "--unknown"]);
+    assert_eq!(run.code, 252);
+    assert_eq!(run.json()["Kind"], "usage");
+    for args in [
+        &["--output", "text", "source", "check-source"][..],
+        &["--output=table", "source", "check-source", "--file", "/no"],
+    ] {
+        let run = leankeel(args);
+        assert_ne!(run.code, 0);
+        assert!(run.stdout.is_empty(), "{}", run.stdout);
+        assert!(!run.stderr.is_empty());
+    }
+}
+
+#[test]
+fn allowed_diagnostics_are_shown_on_request() {
+    let source = "#check Nat\n";
+    assert_eq!(check(source)["Diagnostics"], serde_json::json!([]));
+    let args = [
+        "source",
+        "check-source",
+        "--show-allowed",
+        "--source",
+        source,
+    ];
+    let run = leankeel(&args);
+    assert_eq!(run.code, 0);
+    let report = run.json();
+    assert_eq!(rules(&report), ["lean.info"]);
+    assert_eq!(report["Diagnostics"][0]["Level"], "allow");
+    assert_eq!(report["Summary"]["Warn"], 0);
+    // `Fixable` counts only the diagnostics whose rule is selected for fixing.
+    assert_eq!(check(SIMP_QUESTION)["Summary"]["Fixable"], 0);
+    assert_eq!(check(UNUSED_VARIABLE)["Summary"]["Fixable"], 2);
+}
+
+#[test]
+fn a_timeout_fails_the_input_and_rejects_a_candidate() {
+    let dir = workspace("timeout");
+    let adapter = write_fake_adapter(
+        &dir,
+        "slow.sh",
+        &format!(
+            "while IFS= read -r req; do\n  case \"$req\" in\n  *'\"Source\":\"ab\"'*) echo '{{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[{}]}}' ;;\n  *) sleep 60 ;;\n  esac\ndone",
+            message_json("linter.unusedVariables", "unused", FIRST_BYTE_FIX)
+        ),
+    );
+    let start = std::time::Instant::now();
+    let run = leankeel_with_adapter(
+        &dir,
+        &adapter,
+        &[
+            "source",
+            "check-source",
+            "--timeout",
+            "1",
+            "--source",
+            "slow",
+        ],
+    );
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("timed out after 1 seconds"));
+
+    std::fs::write(dir.join("leankeel.toml"), "timeout = 1\n").unwrap();
+    let run = leankeel_with_adapter(&dir, &adapter, &["source", "fix-source", "--source", "ab"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(run.json()["Rejected"][0]["Reason"], "timeout");
+    assert!(start.elapsed() < std::time::Duration::from_secs(30));
+
+    std::fs::write(dir.join("leankeel.toml"), "timeout = 0\n").unwrap();
+    let run = leankeel_with_adapter(
+        &dir,
+        &adapter,
+        &["source", "check-source", "--source", "ab"],
+    );
+    assert_eq!(run.code, 254);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_round_limit_keeps_the_verified_fixes_and_warns() {
+    let args = |rounds: &'static str| {
+        [
+            "source",
+            "fix-source",
+            "--max-rounds",
+            rounds,
+            "--source",
+            UNUSED_SIMP_ARG,
+        ]
+    };
+    let run = leankeel(&args("1"));
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(run.json()["Summary"]["Applied"], 1);
+    assert!(run.stderr.contains("--max-rounds"), "{}", run.stderr);
+    let run = leankeel(&args("9"));
+    assert_eq!(run.json()["Summary"]["Applied"], 2);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+    assert_eq!(leankeel(&args("0")).code, 252);
 }

@@ -80,7 +80,8 @@ example (xs : List Nat) : xs ++ [] = xs := by
   simp [List.append_nil]
 ```
 
-leankeel targets Lean 4.35.0.
+leankeel targets Lean 4.35.0. For a project on another version it builds a matching adapter; see
+[Lean versions](#lean-versions).
 
 The name pairs `Lean` with `keel`, a 4-letter sailing-ship term, matching the naming pattern of
 its sibling Rust tools for Lean 4 ([Leansail](https://github.com/conao3/rust-leansail),
@@ -103,7 +104,20 @@ make -C native build
 export LEANKEEL_ADAPTER="$PWD/native/.lake/build/bin/leankeel-adapter"
 ```
 
-The Nix package includes the native adapter and Lean toolchain.
+Without `LEANKEEL_ADAPTER`, leankeel uses the `leankeel-adapter` in the directory of the
+`leankeel` executable, then the first one on `PATH`. The Nix package includes the native adapter
+and Lean toolchain.
+
+### Lean versions
+
+An adapter reads only modules compiled by its own Lean version. When the `lean-toolchain` of the
+Lake project names another version than the adapter's, leankeel runs `lean --version` in the
+project. If elan selects the project's version there, leankeel builds its adapter source with that
+toolchain once and keeps the result under `$LEANKEEL_CACHE_DIR`, which defaults to
+`$XDG_CACHE_HOME/leankeel` or `~/.cache/leankeel`. Otherwise, or when the adapter doesn't build
+with that version, leankeel exits 254 and names both versions. The Nix package always runs its own
+Lean, so it accepts only projects on that version. A toolchain name without an exact version, such
+as `stable`, isn't compared.
 
 ## Run
 
@@ -120,8 +134,8 @@ project's imports and `leanOptions`.
 The command line follows the AWS CLI grammar: named parameters only, JSON by default.
 
 ```text
-leankeel [--output json|text|table] [--debug | --no-debug] source check-source <input>
-leankeel [--output json|text|table] [--debug | --no-debug] source fix-source <input> [--write | --no-write] [--check | --no-check] [--rules RULE...]
+leankeel [--output json|text|table] [--debug | --no-debug] source check-source <input> [options]
+leankeel [--output json|text|table] [--debug | --no-debug] source fix-source <input> [options] [--write | --no-write] [--check | --no-check] [--rules RULE...] [--max-rounds N]
 leankeel [--output json|text|table] [--debug | --no-debug] rule list-rules
 ```
 
@@ -133,9 +147,25 @@ The input is one of:
   skips symbolic links and names that start with `.`. Overlapping inputs are processed once,
   using the first path found. A path error is reported without skipping the other inputs.
 
-`--project-dir DIR` names the Lake project; by default it is the nearest directory above the
-input that holds `lakefile.toml` or `lakefile.lean`. `--config FILE` names the configuration;
-by default it is the nearest `leankeel.toml` above the input.
+Both `source` commands take these options:
+
+- `--project-dir DIR`: the Lake project. By default it is the nearest directory at or above the
+  input that holds `lakefile.toml` or `lakefile.lean`. The search ends at the first directory that
+  holds `.git` and at the boundary of the file system.
+- `--no-project`: ignore Lake projects. It cannot be combined with `--project-dir`.
+- `--config FILE`: the configuration. By default it is the nearest `leankeel.toml` above the input.
+- `--show-allowed` / `--no-show-allowed`: include diagnostics whose level is `allow` in every
+  output format. `Summary` doesn't count them. The `leankeel.*` rules run only when enabled.
+- `--timeout SECONDS`: the limit for each Lake command, adapter build and elaboration. It overrides
+  `timeout` in `leankeel.toml`; without either there is no limit. leankeel kills the process group
+  of a command that exceeds the limit and exits 254, or rejects the fix that it was verifying.
+- `--jobs N`: the number of files of `--paths` to process at the same time (default 1). The output
+  keeps the order of the input. Each job runs a Lean process with the imports of its file in memory.
+- `--isolate` / `--no-isolate`: elaborate every candidate in a fresh process. By default one adapter
+  process serves all elaborations of an input and imports the modules of an unchanged header once.
+
+For `--source`, leankeel uses the Lake project above the working directory: Lake builds the imports
+of the text, and the project's `leanOptions` apply.
 
 ### check-source
 
@@ -169,10 +199,12 @@ Reports every diagnostic whose level is `warn` or `deny`.
 }
 ```
 
-`Line` is 1-based and `Column` is a 0-based count of code points, as Lean prints them. `Offset`
-is a UTF-8 byte offset. With `--file` the object also has `Path`; with `--paths` the result is
-`{"Files": [...], "Summary": {...}}` with one such object per file, or `{"Path", "Error"}` for a
-file that leankeel couldn't process.
+`Line` is 1-based and `Column` is a 0-based count of code points, as Lean prints them, in every
+output format including the `path:line:column` of `text`. `Offset` is a UTF-8 byte offset.
+`Fixable` counts the reported diagnostics that carry a suggestion and whose rule is selected for
+fixing by `--rules`, `fix.rules` or the default set. With `--file` the object also has `Path`; with
+`--paths` the result is `{"Files": [...], "Summary": {...}}` with one such object per file, or
+`{"Path", "Error", "Kind"}` for a file that leankeel couldn't process.
 
 Output formats for `check-source`:
 
@@ -189,19 +221,21 @@ Output formats for `check-source`:
 Applies the first fix of every diagnostic whose rule is selected, then reports what remains.
 The JSON adds `Changed`, `Applied`, `Rejected` and, for `--file` and `--source`, the fixed
 `Source`. `--write` atomically writes changed files back (refusing to overwrite if the file
-changed on disk during analysis).
+changed on disk during analysis). `--paths` requires `--write` or `--check`.
+
+When a diagnostic carries several suggestions, as `exact?` can, leankeel tries the next one after
+rejecting the first.
 
 Output formats for `fix-source`:
 
 - `--output json` (default): includes `Changed`, `Applied`, `Rejected`, `Diagnostics`, and
   `Summary` (plus `Source` for `--file` and `--source`, or `Files` for `--paths`).
-- `--output text`: for `--file` and `--source`, writes the fixed source text to standard output
-  and prints any remaining `path:line:column: level [rule] message` diagnostics to standard
-  error; for `--paths`, prints remaining diagnostics across all processed files to standard
-  output.
-- `--output table`: uses the same column layouts as `check-source`:
-  `Level\tRule\tLine\tColumn\tFixes\tMessage` for `--file` or `--source` (remaining diagnostics),
-  and `Deny\tWarn\tApplied\tRejected\tPath` for `--paths`.
+- `--output text`: with `--write` or `--paths`, prints the remaining
+  `path:line:column: level [rule] message` diagnostics to standard output. Otherwise writes the
+  fixed source text to standard output and the remaining diagnostics to standard error.
+- `--output table`: for `--file` or `--source`, prints the remaining diagnostics under
+  `Level\tRule\tLine\tColumn\tFixes\tMessage`, an empty line, and the summary of the input under
+  `Deny\tWarn\tApplied\tRejected\tPath`; for `--paths`, prints one such summary row per file.
 
 Use `--check` in CI to exit 254 when a verified fix would change any input. It prints the
 normal fix report without writing source files and cannot be combined with `--write`. Rejected
@@ -211,14 +245,31 @@ suggestions alone do not fail the check.
 and without that, the rules that `rule list-rules` marks `default`. leankeel doesn't fix a
 diagnostic whose level is `allow`.
 
+`--max-rounds N` ends the fix loop after N rounds, keeps what verified until then and warns on
+standard error when fixes were left to try. Without it the loop runs until no fix is left.
+
+Every entry of `Rejected` has a `Reason`:
+
+| Reason | Meaning |
+| --- | --- |
+| `new-diagnostic` | The file gains a diagnostic. |
+| `no-progress` | The file has no new diagnostic and as many as before. |
+| `new-axiom` | A declaration of the file depends on an axiom that none depended on before. |
+| `undetermined-axioms` | Lean cannot determine the axioms before or after the fix. |
+| `timeout` | The elaboration of the fixed file exceeded the timeout. |
+
 ### Exit status
 
 | Status | Meaning |
 | --- | --- |
 | 0 | No diagnostic is denied. |
 | 252 | The command line is malformed. |
-| 254 | A diagnostic is denied, leankeel couldn't read or elaborate an input, a target file changed on disk during `--write`, or `--check` found a verified change. |
+| 254 | A diagnostic is denied, leankeel couldn't read or elaborate an input, a command timed out, the configuration is invalid, a target file changed on disk during `--write`, or `--check` found a verified change. |
 | 255 | leankeel itself failed. |
+
+A command that fails prints its message to standard error. With `--output json` it also prints
+`{"Error": "...", "Kind": "..."}` to standard output, where `Kind` is `usage` (252), `input` (254)
+or `internal` (255).
 
 ## Rules
 
@@ -262,8 +313,8 @@ provides a range, with the start of the file as a fallback.
 - `leankeel.customAxiom` reports custom axiom declarations.
 - `leankeel.nonStandardAxiom` reports one diagnostic per declaration with the disallowed axioms
   that Lean collects from its type and value, including transitive dependencies from imports.
-  It skips axiom declarations themselves and declarations whose collection fails. Dependencies
-  may include `sorryAx` or the internal axioms generated by `native_decide` in Lean 4.35.
+  It skips axiom declarations themselves. When Lean cannot determine the dependencies of a
+  declaration, the rule reports that instead. Dependencies may include `sorryAx` or the internal axioms generated by `native_decide` in Lean 4.35.
 - `leankeel.unsafeDecl` reports declarations that Lean marks unsafe.
 - `leankeel.externDecl` reports declarations with `@[extern]`.
 - `leankeel.implementedBy` reports declarations with `@[implemented_by]`.
@@ -272,6 +323,8 @@ provides a range, with the start of the file as a fallback.
 
 ```toml
 # leankeel.toml
+timeout = 300
+
 [rules]
 "linter.unusedVariables" = "deny"
 hasSorry = "deny"
@@ -297,17 +350,28 @@ conditional as in `lake`.
 for `leankeel.nonStandardAxiom`. Use the full names that Lean reports in the diagnostic.
 An empty list disallows every axiom dependency.
 
+`timeout` limits each Lake command and elaboration in seconds, as `--timeout` does.
+
+A name under `leankeel.` or `lean.` that isn't in the rule table is an error, except for the
+`lean.*._namedError` kinds that Lean gives its named errors. leankeel accepts any other name,
+since a library can define it. It warns once on standard error about a setting without an effect:
+a level other than `deny` for `lean.error`, a rule without a fix in `--rules` or `fix.rules`, and
+`[axioms] allow` while `leankeel.nonStandardAxiom` isn't enabled.
+
 ## How a fix is verified
 
 1. leankeel elaborates the file and reads the suggestions that Lean embeds in each message,
    skipping out-of-bounds ranges and no-op replacements.
 2. It applies the selected suggestions that don't overlap, in source order, and elaborates the
-   result.
-3. The result is kept when it has fewer diagnostics than before and every diagnostic it has was
-   already present. leankeel compares diagnostics by rule, severity and message text, without
-   the text of the suggestion.
-4. When the batch fails, leankeel tries each fix alone. It reports a fix that fails alone under
-   `Rejected` and doesn't try it again unless a later applied edit touches its span.
+   result. An insertion at the boundary of another edit counts as overlapping and waits for the
+   next round.
+3. The result is kept when it has fewer diagnostics than before, every diagnostic it has was
+   already present, and its declarations depend on no axiom that they didn't depend on before.
+   leankeel compares diagnostics by rule, severity and message text, without the text of the
+   suggestion. The comparison includes diagnostics whose level is `allow`.
+4. When the batch fails, leankeel tries each half of it, down to single fixes. It reports a fix
+   that fails alone under `Rejected` and doesn't try it again unless a later applied edit touches
+   its span.
 5. The steps repeat until no selected fix is left, so leankeel applies overlapping fixes, such
    as two unused arguments of one `simp`, one round after another.
 
@@ -325,10 +389,12 @@ after fixing.
 leankeel runs the Lean 4 compiler frontend and Lake on the target project. Treat `check-source`
 and `fix-source` like `lake build`, and run them only on trusted repositories:
 
-- When a Lake project (`lakefile.toml` or `lakefile.lean`) is discovered upward from the input
-  or passed via `--project-dir`, leankeel invokes `lake setup-file` and `lake env`. Evaluating
+- When a Lake project (`lakefile.toml` or `lakefile.lean`) is discovered upward from the input,
+  within its Git repository and file system, or passed via `--project-dir`, leankeel invokes `lake setup-file` and `lake env`. Evaluating
   a `lakefile.lean` or building module dependencies executes arbitrary code and updates `.lake`
-  on disk even during `check-source`.
+  on disk even during `check-source`. `--no-project` turns this off.
+- When the project's `lean-toolchain` differs from the adapter's version, leankeel runs the `lean`
+  and `lake` that elan selects for the project, which can download that toolchain.
 - The native adapter enables Lean initializer execution (`enableInitializersExecution`), loads
   module `dynlibs` and `plugins` reported by Lake, and elaborates metaprograms (`#eval`,
   `run_cmd`, macros, custom linters and elaborators), all of which can run arbitrary native or
@@ -339,7 +405,8 @@ and `fix-source` like `lake build`, and run them only on trusted repositories:
 Rust owns the command line, files, the Lake project and the adapter process. The adapter
 (`native/Main.lean`) runs Lean's frontend with the linters enabled (isolating elaborator
 standard output from the JSON protocol) and returns each message with its kind, range and
-embedded suggestions. For enabled proof-hygiene rules, it also inspects the elaborated
+embedded suggestions. It answers one JSON request per line and keeps the imported environment for
+requests with the same header. For enabled proof-hygiene rules, it also inspects the elaborated
 environment and returns collected axiom names for Rust to filter.
 
 The rules that decide what happens to the source are defined in Lean, proved, and generated
@@ -347,8 +414,8 @@ into Rust by [leanfran](https://github.com/conao3/lean-leanfran):
 
 | Module | Definitions | Theorems |
 | --- | --- | --- |
-| `src/plan.rs` | which edits are applied, the pieces of the new text, where a rejected fix moves after other edits | kept pieces lie inside the text and in increasing order; kept plus removed bytes equal the text; the inserted edits are strictly sorted and match the chosen ones; shifting across multiple non-overlapping edits accumulates length deltas, preserves span width, and invalidates touched spans |
-| `src/verdict.rs` | whether a change is kept | a kept change has fewer diagnostics and no diagnostic occurs more often than before |
+| `src/plan.rs` | which edits are applied, the pieces of the new text, where a rejected fix moves after other edits | selected edits neither overlap nor touch an insertion; kept pieces lie inside the text and in increasing order; kept plus removed bytes equal the text; the inserted edits are strictly sorted and match the chosen ones; shifting across multiple non-overlapping edits accumulates length deltas, preserves span width, and invalidates touched spans |
+| `src/verdict.rs` | whether a change is kept, and the axioms that it adds | a kept change has fewer diagnostics and no diagnostic occurs more often than before; no axiom is new exactly when the axioms after are a subset of those before |
 | `src/policy.rs` | the level of a rule, whether it is fixed, the exit status, and disallowed axioms | axiom filtering preserves order and multiplicity while retaining exactly the disallowed axioms; errors are denied; a setting wins over the default; an allowed rule is never fixed; the status is 0 exactly when nothing is denied |
 
 ## Related tools
@@ -396,7 +463,8 @@ count to measure every Nth file. Each `files.jsonl` has one record per file: `Pa
 by rule and level, and the `Applied` and `Rejected` fixes. `summary.json` and `summary.md` total
 them; the application rate is applied fixes over applied and rejected fixes. The `Mathlib`
 workflow measures every 128th file with both configurations on pull requests, or every Nth on a
-manual run, and fails when a record differs from the committed one other than in `Seconds`.
+manual run, and fails when a record differs from the committed one other than in `Seconds` and
+the `Reason` of a rejected fix.
 
 ## Development
 
@@ -413,9 +481,11 @@ Clippy, checks the Lean theorems, checks proof hygiene on the generated Lean pro
 `lean/` match the source, and runs the tests.
 
 The `audit/` Lake package runs [leanassay](https://github.com/conao3/lean-leanassay)
-on all eight generated functions called by Rust. Run `nix develop --command make audit`
+on all ten generated functions called by Rust. Run `nix develop --command make audit`
 after changing a generated function or a theorem: it fails on theorem coverage
 gaps, unrefuted mutations that change the output, and vacuous hypotheses.
+
+The `Portability` workflow runs the tests without Nix on Linux and macOS every week and on demand.
 
 ## Release
 

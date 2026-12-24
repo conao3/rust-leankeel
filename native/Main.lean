@@ -20,7 +20,10 @@ structure Request where
   source : String
   options : Json := Json.mkObj []
   setup : Option ModuleSetup := none
+  /-- The setup as received, which identifies the environment that the header produces. -/
+  setupJson : Json := .null
   hygieneRules : Array String := #[]
+  collectAxioms : Bool := false
 
 def Request.ofJson (json : Json) : Except String Request := do
   let version ← json.getObjValAs? Nat "ProtocolVersion"
@@ -29,13 +32,17 @@ def Request.ofJson (json : Json) : Except String Request := do
   let fileName ← json.getObjValAs? String "FileName"
   let source ← json.getObjValAs? String "Source"
   let options := (json.getObjVal? "Options").toOption.getD (Json.mkObj [])
-  let setup ← match json.getObjVal? "Setup" with
-    | .ok .null | .error _ => pure none
-    | .ok value => some <$> fromJson? value
+  let setupJson := (json.getObjVal? "Setup").toOption.getD .null
+  let setup ← match setupJson with
+    | .null => pure none
+    | value => some <$> fromJson? value
   let hygieneRules ← match json.getObjVal? "HygieneRules" with
     | .error _ => pure #[]
     | .ok value => fromJson? value
-  return { fileName, source, options, setup, hygieneRules }
+  let collectAxioms ← match json.getObjVal? "CollectAxioms" with
+    | .error _ => pure false
+    | .ok value => fromJson? value
+  return { fileName, source, options, setup, setupJson, hygieneRules, collectAxioms }
 
 def optionsOfJson (json : Json) : Except String Options := do
   let .obj entries := json | throw "Options must be an object"
@@ -218,7 +225,7 @@ partial def collectAxiomsMemo (env : Environment) (cache : IO.Ref (NameMap (Arra
       (lowlink, acc) ← stepExpr v.type lowlink acc
       for ctor in v.ctors do
         (lowlink, acc) ← stepEdge ctor lowlink acc
-    | none => pure ()
+    | none => throwError "unknown constant '{privateToUserName c}'"
     if lowlink == idx then
       let result := acc.toArray.qsort Name.lt
       let mut st ← get
@@ -264,13 +271,14 @@ def hygiene (map : FileMap) (rules : Array String) : CoreM (Array Json × Array 
     let externDecl := isExtern env name && rules.contains "leankeel.externDecl"
     let implementedBy := if rules.contains "leankeel.implementedBy" then
       Lean.Compiler.getImplementedBy? env name else none
-    let axioms ← if !isAxiom && rules.contains "leankeel.nonStandardAxiom" then
+    let (axioms, failure) ← if !isAxiom && rules.contains "leankeel.nonStandardAxiom" then
       let saved ← axiomCache.get
-      tryCatchRuntimeEx (collectAxiomsMemo env axiomCache name) fun _ => do
+      tryCatchRuntimeEx (return (← collectAxiomsMemo env axiomCache name, none)) fun error => do
         axiomCache.set saved
-        pure #[]
-    else pure #[]
-    unless customAxiom || unsafeDecl || externDecl || implementedBy.isSome || !axioms.isEmpty do
+        return (#[], some (← error.toMessageData.toString))
+    else pure (#[], none)
+    unless customAxiom || unsafeDecl || externDecl || implementedBy.isSome || !axioms.isEmpty ||
+        failure.isSome do
       continue
     let (start, stop) ← match ← findDeclarationRanges? name with
       | some ranges => pure (map.ofPosition ranges.selectionRange.pos,
@@ -290,13 +298,38 @@ def hygiene (map : FileMap) (rules : Array String) : CoreM (Array Json × Array 
     if let some impl := implementedBy then
       messages := messages.push (hygieneMessage "leankeel.implementedBy"
         s!"Declaration '{userName}' is implemented by '{privateToUserName impl}'." start stop)
+    if let some reason := failure then
+      messages := messages.push (hygieneMessage "leankeel.nonStandardAxiom"
+        s!"The axiom dependencies of declaration '{userName}' could not be determined: {reason}."
+        start stop)
     unless axioms.isEmpty do
       dependencies := dependencies.push (Json.mkObj [
         ("Name", toString userName), ("Start", start), ("End", stop),
         ("Axioms", toJson (axioms.map toString))])
   return (messages, dependencies)
 
-def analyze (request : Request) : IO Json := do
+/-- The axioms used or declared by any declaration that the file adds, or why they are unknown. -/
+def fileAxioms : CoreM (String × Json) := do
+  let env ← getEnv
+  let cache ← IO.mkRef ({} : NameMap (Array Name))
+  tryCatchRuntimeEx (do
+    let mut found : NameSet := {}
+    for (name, _) in env.constants.map₂ do
+      for used in ← collectAxiomsMemo env cache name do
+        found := found.insert used
+    return ("Axioms", toJson ((found.toArray.qsort Name.lt).map toString)))
+    fun error => return ("AxiomsError", toJson (← error.toMessageData.toString))
+
+/-- The environment imported for a header, reused by later requests with the same header. -/
+structure Imported where
+  key : String
+  env : Environment
+  messages : MessageLog
+
+def restart : Json :=
+  Json.mkObj [("ProtocolVersion", protocolVersion), ("Restart", true)]
+
+def analyze (imported : IO.Ref (Option Imported)) (request : Request) : IO Json := do
   let requested ← IO.ofExcept (optionsOfJson request.options)
   let package := match request.setup with
     | some setup => setup.options.toOptions
@@ -306,21 +339,29 @@ def analyze (request : Request) : IO Json := do
   let inputCtx := Parser.mkInputContext request.source request.fileName
   let map := inputCtx.fileMap
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
-  let (env, messages) ← match request.setup with
-    | some setup => do
+  let key := (Json.arr #[request.fileName, request.options, request.setupJson,
+    String.Pos.Raw.extract request.source 0 parserState.pos]).compress
+  if let some previous ← imported.get then
+    -- Module initializers run once per process, so another header needs a fresh process.
+    if previous.key != key then return restart
+  let (env, messages) ← match ← imported.get, request.setup with
+    | some previous, _ => pure (previous.env, previous.messages)
+    | none, some setup => do
       setup.dynlibs.forM Lean.loadDynlib
       processHeaderCore (HeaderSyntax.startPos header)
         (setup.imports?.getD (HeaderSyntax.imports header))
         (strictOr setup.isModule (HeaderSyntax.isModule header)) initial messages inputCtx
         (plugins := setup.plugins) (mainModule := setup.name) (package? := setup.package?)
         (arts := setup.importArts) (headerStx? := header)
-    | none => processHeader header initial messages inputCtx
+    | none, none => processHeader header initial messages inputCtx
+  imported.set (some { key, env, messages })
+  let noAxioms := if request.collectAxioms then [("Axioms", Json.arr #[])] else []
   if messages.hasErrors then
     let messages ← messages.toList.mapM (message map #[])
-    return Json.mkObj [
-      ("ProtocolVersion", protocolVersion),
+    return Json.mkObj <| [
+      ("ProtocolVersion", toJson protocolVersion),
       ("Messages", Json.arr messages.toArray),
-      ("HygieneRules", toJson request.hygieneRules)]
+      ("HygieneRules", toJson request.hygieneRules)] ++ noAxioms
   let package ← Lean.Language.Lean.reparseOptions package
   let requested ← Lean.Language.Lean.reparseOptions requested
   let options := package.mergeBy (fun _ _ value => value) requested
@@ -332,33 +373,49 @@ def analyze (request : Request) : IO Json := do
   let known := state.commandState.infoState.trees.foldl
     (fun found tree => titles map tree found) #[]
   let messages ← state.commandState.messages.toList.mapM (message map known)
+  let context : Core.Context := { fileName := request.fileName, fileMap := map }
+  let coreState : Core.State := { env := state.commandState.env.setExporting false }
   let (hygieneMessages, dependencies) ← if request.hygieneRules.isEmpty then pure (#[], #[]) else
-    (hygiene map request.hygieneRules).toIO' { fileName := request.fileName, fileMap := map }
-      { env := state.commandState.env.setExporting false }
-  return Json.mkObj [
-    ("ProtocolVersion", protocolVersion),
+    (hygiene map request.hygieneRules).toIO' context coreState
+  let axioms ← if request.collectAxioms then
+    pure [← fileAxioms.toIO' context coreState] else pure []
+  return Json.mkObj <| [
+    ("ProtocolVersion", toJson protocolVersion),
     ("Messages", Json.arr (messages.toArray ++ hygieneMessages)),
     ("AxiomDependencies", Json.arr dependencies),
-    ("HygieneRules", toJson request.hygieneRules)]
+    ("HygieneRules", toJson request.hygieneRules)] ++ axioms
 
-end Leankeel
+/-- Prints a reply on a line of its own, even after unterminated output of an initializer. -/
+def reply (json : Json) : IO Unit := do
+  let stdout ← IO.getStdout
+  stdout.putStr s!"\n{json.compress}\n"
+  stdout.flush
 
-unsafe def main : IO UInt32 := do
-  enableInitializersExecution
-  initSearchPath (← findSysroot)
-  let stdin ← IO.getStdin
+/-- Answers one JSON request per line until standard input ends or a request fails. -/
+partial def serve (stdin : IO.FS.Stream) (imported : IO.Ref (Option Imported)) : IO UInt32 := do
   let line ← stdin.getLine
-  match Json.parse line >>= Leankeel.Request.ofJson with
+  if line.isEmpty then return 0
+  match Json.parse line >>= Request.ofJson with
   | .error error =>
     IO.eprintln s!"invalid request: {error}"
     return 1
   | .ok request =>
-    let result ← IO.withStdin Leankeel.nullStream <| IO.withStdout Leankeel.nullStream <|
-      (Leankeel.analyze request).toBaseIO
+    let result ← IO.withStdin nullStream <| IO.withStdout nullStream <|
+      (analyze imported request).toBaseIO
     match result with
-    | .ok result => IO.println result.compress
+    | .ok result =>
+      reply result
+      serve stdin imported
     | .error error =>
-      IO.println (Json.mkObj [
-        ("ProtocolVersion", Leankeel.protocolVersion),
-        ("Error", toString error)]).compress
+      reply (Json.mkObj [("ProtocolVersion", protocolVersion), ("Error", toString error)])
+      return 0
+
+end Leankeel
+
+unsafe def main (args : List String) : IO UInt32 := do
+  if args == ["--lean-version"] then
+    IO.println Lean.versionString
     return 0
+  enableInitializersExecution
+  initSearchPath (← findSysroot)
+  Leankeel.serve (← IO.getStdin) (← IO.mkRef none)

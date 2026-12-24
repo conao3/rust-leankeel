@@ -1,0 +1,33 @@
+name: Portability
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cargo:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      LEANFRAN_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install Lean with elan
+        run: |
+          curl -sSfL https://elan.lean-lang.org/elan-init.sh -o "$RUNNER_TEMP/elan-init.sh"
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain "$(cat lean-toolchain)"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - run: make -C native build
+      - run: cargo test --locked
+        env:
+          LEANKEEL_ADAPTER: ${{ github.workspace }}/native/.lake/build/bin/leankeel-adapter
+      - name: Run the installed binary with the adapter on PATH
+        run: |
+          cargo install --locked --path . --root "$RUNNER_TEMP/install"
+          cp native/.lake/build/bin/leankeel-adapter "$RUNNER_TEMP/install/bin/"
+          "$RUNNER_TEMP/install/bin/leankeel" --output text source check-source --file tests/fixtures/Sample.lean

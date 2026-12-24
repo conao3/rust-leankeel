@@ -10,17 +10,30 @@ environment for custom axioms, axiom dependencies, unsafe declarations, and the 
 
 ## Lean and Rust
 
-`native/Main.lean` is the adapter, a native Lean 4.35.0 program. It reads one JSON request
-(`ProtocolVersion`, `FileName`, `Source`, `Options`, `Setup`, `HygieneRules`) from standard input,
-runs the frontend with `Elab.async` enabled while isolating elaborator standard output, and prints
-one JSON object with `ProtocolVersion`, evaluated `HygieneRules`, and every message: kind,
-severity, range, full text, text without hints, and the suggestions embedded in the message as hint
-widgets. Code action titles come from the `TryThisInfo` nodes of the info trees. A failure of the
-analysis itself is returned as `{"ProtocolVersion": 1, "Error": ...}`. Proof-hygiene analysis uses
-local constants from the final environment, including private user declarations, and skips
-compiler-generated details. The adapter returns `AxiomDependencies` for the enabled
-`leankeel.nonStandardAxiom` rule. Rust applies the generated policy with `[axioms] allow`, which
-replaces the default list of `propext`, `Classical.choice`, and `Quot.sound`. Rust recomputes
+`native/Main.lean` is the adapter, a native Lean 4.35.0 program. It answers one JSON request
+(`ProtocolVersion`, `FileName`, `Source`, `Options`, `Setup`, `HygieneRules`, `CollectAxioms`) per
+line of standard input until the input ends. For each it runs the frontend with `Elab.async`
+enabled while isolating elaborator standard output, and prints one JSON object on its own line with
+`ProtocolVersion`, evaluated `HygieneRules`, and every message: kind, severity, range, full text,
+text without hints, and the suggestions embedded in the message as hint widgets. Code action titles
+come from the `TryThisInfo` nodes of the info trees. A failure of the analysis itself is returned as
+`{"ProtocolVersion": 1, "Error": ...}` and ends the process. The adapter keeps the environment that
+a header imports for requests with the same file name, options, setup and header text. It answers
+`{"ProtocolVersion": 1, "Restart": true}` to another header, because module initializers run once
+per process; Rust then sends the request to a fresh process. `--lean-version` prints
+`Lean.versionString`.
+
+Proof-hygiene analysis uses local constants from the final environment, including private user
+declarations, and skips compiler-generated details. The adapter returns `AxiomDependencies` for the
+enabled `leankeel.nonStandardAxiom` rule, and a message of that rule for a declaration whose
+dependencies it cannot determine. Rust applies the generated policy with `[axioms] allow`, which
+replaces the default list of `propext`, `Classical.choice`, and `Quot.sound`. With `CollectAxioms`,
+which `fix` sets, the adapter returns the axioms of all local constants as `Axioms`, or why they are
+unknown as `AxiomsError`.
+
+`src/adapter.rs` runs Lake and the adapter with the timeout, compares `--lean-version` with the
+project's `lean-toolchain`, and builds the embedded adapter source with the project's toolchain into
+the cache directory on a mismatch. Rust recomputes
 UTF-8 byte offsets from `(Line, Column)` in `LineIndex::resolve` because Lean normalizes CRLF to LF
 inside `FileMap`.
 
@@ -28,23 +41,24 @@ Deterministic decisions that do not depend on I/O are Lean definitions with theo
 `leanfran::lean!` and generated into Rust. Long list traversals (`chosenFrom`, `piecesFrom`,
 `shiftFrom`) use tail recursion so generated Rust executes in constant stack space:
 
-- `src/plan.rs` (29 theorems): `pieces` and `chosen` select non-overlapping edits and describe the
-  new text; `shift` moves the span of a rejected fix across applied edits.
-- `src/verdict.rs` (4 theorems): `accept` keeps a change only when diagnostics shrink without a new
-  one.
+- `src/plan.rs` (32 theorems): `pieces` and `chosen` select non-overlapping edits, defer an edit that
+  touches an insertion, and describe the new text; `shift` moves the span of a rejected fix across applied edits.
+- `src/verdict.rs` (8 theorems): `accept` keeps a change only when diagnostics shrink without a new
+  one (`noNew`), and `newAxioms` lists the axioms that a change adds.
 - `src/policy.rs` (11 theorems): `level`, `fixable`, `exitCode` and `disallowedAxioms`.
 
-The 44 theorems across the three blocks are categorized into three classes:
-1. **Independent property** (33 theorems): invariants, conservation laws, ordering, multi-edit
+The 51 theorems across the three blocks are categorized into three classes:
+1. **Independent property** (38 theorems): invariants, conservation laws, ordering, multi-edit
    accumulation, span-width preservation, and cross-definition equivalences.
-2. **Definitional equivalence** (11 theorems): boolean-to-proposition rewrites (`↔`), recurrence
+2. **Definitional equivalence** (13 theorems): boolean-to-proposition rewrites (`↔`), recurrence
    unfoldings, and branch characterizations that double-check definitions and rule tables.
 3. **Concrete check** (0 theorems): variable-free ground evaluations (`rfl` / `decide` on a single
    input).
 
 | Module | Theorem | Category | Property |
 | --- | --- | --- | --- |
-| `src/plan.rs` | `fits_iff` | Definitional equivalence | An edit fits iff its endpoints are ordered, at or after the cursor, and within the source. |
+| `src/plan.rs` | `touches_iff` | Definitional equivalence | An edit touches the previous one iff it starts where that one ends and either has width zero. |
+| `src/plan.rs` | `fits_iff` | Definitional equivalence | An edit fits iff its endpoints are ordered, at or after the cursor, within the source, and it does not touch the previous edit. |
 | `src/plan.rs` | `disjointOrderedFrom_iff` | Definitional equivalence | Non-overlapping span ordering unfolds to cursor ordering, valid width, and ordered tail. |
 | `src/plan.rs` | `chosenFrom_acc` | Independent property | The tail-recursive `chosenFrom` accumulator prepends `acc.reverse` to the empty-accumulator run. |
 | `src/plan.rs` | `piecesFrom_acc` | Independent property | The tail-recursive `piecesFrom` accumulator prepends `acc.reverse` to the empty-accumulator run. |
@@ -63,6 +77,8 @@ The 44 theorems across the three blocks are categorized into three classes:
 | `src/plan.rs` | `chosen_sorted` | Independent property | `chosen` always returns edit indices in strictly ascending order. |
 | `src/plan.rs` | `chosenSpansFrom_disjointOrdered` | Independent property | Spans selected from any cursor are pairwise non-overlapping and ordered. |
 | `src/plan.rs` | `chosenSpans_disjointOrdered` | Independent property | Spans selected from the start of a file are pairwise non-overlapping and ordered. |
+| `src/plan.rs` | `chosenSpansFrom_separated` | Independent property | No span selected from any cursor touches the span selected before it. |
+| `src/plan.rs` | `chosenSpans_separated` | Independent property | No span selected from the start of a file touches the span selected before it. |
 | `src/plan.rs` | `shift_nil` | Independent property | An empty edit list preserves a rejected fix's span. |
 | `src/plan.rs` | `shift_before` | Independent property | An edit after a rejected fix preserves its span. |
 | `src/plan.rs` | `shift_after` | Independent property | An edit before a rejected fix shifts both endpoints by its length change. |
@@ -75,8 +91,12 @@ The 44 theorems across the three blocks are categorized into three classes:
 | `src/plan.rs` | `pieces_chosen` | Independent property | The inserted indices in the emitted text match the applied edits reported by Rust. |
 | `src/verdict.rs` | `accept_shrinks` | Independent property | An accepted change strictly reduces the number of diagnostics. |
 | `src/verdict.rs` | `accept_no_new` | Independent property | An accepted change preserves or reduces the count of every diagnostic key. |
+| `src/verdict.rs` | `noNew_count` | Independent property | Without a new diagnostic, no diagnostic key occurs more often than before. |
+| `src/verdict.rs` | `noNew_refl` | Independent property | An unchanged diagnostic list has no new diagnostic. |
 | `src/verdict.rs` | `accept_irreflexive` | Independent property | An unchanged diagnostic list is rejected. |
 | `src/verdict.rs` | `accept_removing_head` | Independent property | Removing the first diagnostic while retaining the rest is accepted. |
+| `src/verdict.rs` | `mem_newAxioms` | Definitional equivalence | An axiom is new iff it is used after the change and not before. |
+| `src/verdict.rs` | `newAxioms_nil_iff_subset` | Independent property | No axiom is new iff the axioms after the change are a subset of those before. |
 | `src/policy.rs` | `disallowedAxioms_eq_filter` | Definitional equivalence | Axiom filtering equals membership filtering outside the allow list. |
 | `src/policy.rs` | `mem_disallowedAxioms` | Definitional equivalence | An axiom appears in the result iff it is used and outside the allow list. |
 | `src/policy.rs` | `error_is_deny` | Independent property | Lean errors always have deny level regardless of configuration. |
@@ -91,7 +111,7 @@ The 44 theorems across the three blocks are categorized into three classes:
 
 `audit/` is a separate Lake package using
 [leanassay](https://github.com/conao3/lean-leanassay) at the revision pinned in its
-manifest. All eight generated functions called by Rust have an `#assay` command in
+manifest. All ten generated functions called by Rust have an `#assay` command in
 `audit/Audit/`, grouped by source block. Add an independent-property
 theorem and an audit command with each generated function used by Rust.
 `make audit` (`lake -d audit build --wfail`) runs on the developer's machine and in CI when
@@ -106,13 +126,15 @@ with their own scope. Equivalent results mean equal outputs on sampled inputs.
 | `chosen` | 4 | 4 | 0 | 0 | 0 | 0 |
 | `shift` | 4 | 4 | 0 | 0 | 0 | 0 |
 | `accept` | 7 | 7 | 0 | 0 | 0 | 0 |
+| `noNew` | 7 | 7 | 0 | 0 | 0 | 0 |
+| `newAxioms` | 8 | 8 | 0 | 0 | 0 | 0 |
 | `level` | 9 | 9 | 0 | 0 | 0 | 0 |
 | `fixable` | 6 | 6 | 0 | 0 | 0 | 0 |
 | `exitCode` | 6 | 6 | 0 | 0 | 0 | 0 |
 | `disallowedAxioms` | 8 | 8 | 0 | 0 | 0 | 0 |
-| Total | 48 | 48 | 0 | 0 | 0 | 0 |
+| Total | 63 | 63 | 0 | 0 | 0 | 0 |
 
-The audit covers all eight Rust entry points. Exclusions and timeouts are both zero.
+The audit covers all ten Rust entry points. Exclusions and timeouts are both zero.
 
 Rust owns the command line, configuration, file and process I/O, `lake setup-file` and
 `lake env`. `src/lib.rs` calls the generated functions on the real path; do not reimplement
@@ -125,14 +147,17 @@ fails when they differ from what the build generates.
 
 - **Command grammar**: `<cli> [global options] <command> <subcommand> [--parameter value ...]`,
   with `--kebab-case` named parameters only (no positional arguments), boolean flag pairs
-  (`--debug` / `--no-debug`, `--write` / `--no-write`, `--check` / `--no-check`), `file://PATH`
-  and `file:///dev/stdin` support on `--source` (reading inherited stdin without reopening
-  `/dev/stdin`), global `--output json|text|table` (default `json`) and `--version`, and `help` at
-  every command level.
+  (`--debug` / `--no-debug`, `--write` / `--no-write`, `--check` / `--no-check`, `--show-allowed` /
+  `--no-show-allowed`, `--isolate` / `--no-isolate`), `file://PATH` and `file:///dev/stdin` support
+  on `--source` (reading inherited stdin without reopening `/dev/stdin`), global `--output
+  json|text|table` (default `json`) and `--version`, and `help` at every command level.
 - **JSON keys and exit codes**: All JSON output keys use PascalCase. Exit status is `0` on success,
-  `252` on CLI syntax or parameter conflicts, `254` on denied diagnostics, input/elaboration errors,
+  `252` on CLI syntax or parameter conflicts, `254` on denied diagnostics, input/elaboration
+  errors, timeouts, invalid configuration, a toolchain mismatch without a matching adapter,
   concurrent file modification during `--write`, or `--check` detecting a verified change, and
-  `255` on internal or adapter protocol failures.
+  `255` on internal or adapter protocol failures. With `--output json` every failure prints
+  `{"Error", "Kind"}` to standard output, with `Kind` `usage`, `input` or `internal`.
+- **Batch fixes**: `fix-source --paths` requires `--write` or `--check`.
 - **Verified fix loop**: A fix is applied only through the verification loop of `fix` in
   `src/lib.rs`, and `--write` atomically replaces the target file only if its on-disk content still
   matches the analyzed original.
@@ -140,7 +165,8 @@ fails when they differ from what the build generates.
   offending input and passes on a clean one, and a fixed file is checked again. `make check`
   verifies the generated proofs under `lean/` with `lean/leankeel.toml` (`hasSorry` and all five
   `leankeel.*` proof-hygiene rules set to `deny`).
-- **Adapter binary**: `LEANKEEL_ADAPTER` names the adapter executable. The Makefile points it at
+- **Adapter binary**: `LEANKEEL_ADAPTER` names the adapter executable; without it leankeel looks
+  beside its own executable and on `PATH`. The Makefile points it at
   `native/.lake/build/bin/leankeel-adapter`; the Nix package wraps the binary with it.
 
 ## Verification
@@ -153,6 +179,8 @@ fails when they differ from what the build generates.
   `tests/fixtures/`: package options and imports in `project`, a linter defined by the project and
   module-system files in `extension`).
 - `nix develop --command make audit`: the mutation audit of the theorems.
+- `.github/workflows/portability.yml`: the tests without Nix on Linux and macOS, weekly and on
+  demand.
 - `nix build`: the package with the adapter; its check phase runs the same tests.
 - `result/bin/leankeel source check-source --file <file>` exercises the installed binary.
 

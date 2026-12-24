@@ -8,9 +8,15 @@ use std::path::{Path, PathBuf};
 use leanfran::Nat;
 use serde::{Deserialize, Serialize};
 
-pub static DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn trace(message: impl FnOnce() -> String) {
+/// Turns the trace messages on standard error on or off for the whole process.
+pub fn set_debug(enabled: bool) {
+    DEBUG.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Prints a trace message to standard error when `set_debug` enabled them.
+pub fn trace(message: impl FnOnce() -> String) {
     use std::io::Write;
     if DEBUG.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = writeln!(std::io::stderr(), "leankeel: {}", message());
@@ -21,20 +27,47 @@ fn trace(message: impl FnOnce() -> String) {
 pub enum Failure {
     Usage(String),
     Input(String),
+    /// A Lake command or an elaboration ran longer than `Execution::timeout`.
+    Timeout(String),
     Internal(String),
 }
 
 impl Failure {
     pub fn message(&self) -> &str {
         match self {
-            Failure::Usage(message) | Failure::Input(message) | Failure::Internal(message) => {
-                message
-            }
+            Failure::Usage(message)
+            | Failure::Input(message)
+            | Failure::Timeout(message)
+            | Failure::Internal(message) => message,
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Failure::Usage(_) => "usage",
+            Failure::Input(_) | Failure::Timeout(_) => "input",
+            Failure::Internal(_) => "internal",
+        }
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Failure::Usage(_) => 252,
+            Failure::Input(_) | Failure::Timeout(_) => 254,
+            Failure::Internal(_) => 255,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A position as the adapter reports it: a 1-based line and a 0-based code point column.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RawPosition {
+    line: usize,
+    column: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Position {
     pub line: usize,
@@ -252,6 +285,50 @@ pub const RULES: &[Rule] = &[
     },
 ];
 
+/// Rejects a name in leankeel's own namespaces that no message can have.
+pub fn check_rule_name(name: &str) -> Result<(), Failure> {
+    let own = name.starts_with("leankeel.") || name.starts_with("lean.");
+    // Lean gives a named error or warning the kind `<name>._namedError`.
+    if !own || name.ends_with("._namedError") || RULES.iter().any(|rule| rule.id == name) {
+        return Ok(());
+    }
+    Err(Failure::Input(format!(
+        "unknown rule {name}; `leankeel rule list-rules` lists the rules of the `lean.` and `leankeel.` namespaces"
+    )))
+}
+
+/// Explains each accepted setting that has no effect.
+pub fn ineffective_settings(
+    settings: &[(String, Level)],
+    fix_rules: &[String],
+    has_allowed_axioms: bool,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if settings
+        .iter()
+        .any(|(name, level)| name == "lean.error" && *level != Level::Deny)
+    {
+        warnings.push("the level of lean.error has no effect: errors are always denied".into());
+    }
+    for name in fix_rules {
+        if RULES
+            .iter()
+            .any(|rule| rule.id == name && rule.fix == FixSupport::None)
+        {
+            warnings.push(format!("selecting {name} has no effect: it has no fix"));
+        }
+    }
+    let axioms_checked = settings
+        .iter()
+        .any(|(name, level)| name == NON_STANDARD_AXIOM && *level != Level::Allow);
+    if has_allowed_axioms && !axioms_checked {
+        warnings.push(format!(
+            "[axioms] allow has no effect: {NON_STANDARD_AXIOM} is not enabled"
+        ));
+    }
+    warnings
+}
+
 pub struct Policy {
     pub settings: Vec<(String, Level)>,
     pub fix_rules: Vec<String>,
@@ -288,7 +365,8 @@ impl Policy {
         Level::of_model(policy::model::level(settings, rule, severity))
     }
 
-    fn fixes(&self, diagnostic: &Diagnostic) -> bool {
+    /// Whether `fix` tries the suggestions of the diagnostic.
+    pub fn fixes(&self, diagnostic: &Diagnostic) -> bool {
         let selected = self.fix_rules.contains(&diagnostic.rule);
         policy::model::fixable(diagnostic.level.to_model(), selected)
     }
@@ -384,8 +462,8 @@ pub fn apply(source: &str, edits: &[Edit]) -> Result<(String, Vec<usize>), Failu
 struct RawFix {
     title: String,
     new_text: String,
-    start: Position,
-    end: Position,
+    start: RawPosition,
+    end: RawPosition,
 }
 
 #[derive(Deserialize)]
@@ -393,8 +471,8 @@ struct RawFix {
 struct RawMessage {
     kind: Option<String>,
     severity: Severity,
-    start: Position,
-    end: Position,
+    start: RawPosition,
+    end: RawPosition,
     message: String,
     text: String,
     fixes: Vec<RawFix>,
@@ -404,8 +482,8 @@ struct RawMessage {
 #[serde(rename_all = "PascalCase")]
 struct AxiomDependency {
     name: String,
-    start: Position,
-    end: Position,
+    start: RawPosition,
+    end: RawPosition,
     axioms: Vec<String>,
 }
 
@@ -441,6 +519,8 @@ struct Raw {
     #[serde(default)]
     axiom_dependencies: Vec<AxiomDependency>,
     hygiene_rules: Option<Vec<String>>,
+    axioms: Option<Vec<String>>,
+    axioms_error: Option<String>,
     error: Option<String>,
 }
 
@@ -456,11 +536,17 @@ fn parse_raw(output: &str) -> Result<Raw, Failure> {
     }
 }
 
+struct Decoded {
+    messages: Vec<RawMessage>,
+    axioms: Option<Vec<String>>,
+}
+
 fn decode_messages(
     output: &str,
     policy: &Policy,
     expected_hygiene: &[&str],
-) -> Result<Vec<RawMessage>, Failure> {
+    expect_axioms: bool,
+) -> Result<Decoded, Failure> {
     let raw = parse_raw(output)?;
     match raw.protocol_version {
         Some(PROTOCOL_VERSION) => {}
@@ -495,12 +581,23 @@ fn decode_messages(
             "invalid adapter output: evaluated HygieneRules do not match request".into(),
         ));
     }
+    if expect_axioms && raw.axioms.is_none() && raw.axioms_error.is_none() {
+        return Err(Failure::Internal(
+            "invalid adapter output: missing Axioms or AxiomsError".into(),
+        ));
+    }
+    if let Some(error) = &raw.axioms_error {
+        trace(|| format!("cannot determine the axioms of the file: {error}"));
+    }
     messages.extend(
         raw.axiom_dependencies
             .into_iter()
             .filter_map(|entry| entry.message(policy)),
     );
-    Ok(messages)
+    Ok(Decoded {
+        messages,
+        axioms: raw.axioms,
+    })
 }
 
 struct LineIndex<'a> {
@@ -532,23 +629,27 @@ impl<'a> LineIndex<'a> {
         }
     }
 
-    fn resolve_checked(&self, position: Position) -> (Position, bool) {
-        if position.line == 0 {
-            let offset = self.resolve_column(0, position.column).0;
-            return (Position { offset, ..position }, true);
-        }
-        let line = position.line - 1;
-        if line >= self.starts.len() {
-            return (
-                Position {
-                    offset: self.source.len(),
-                    ..position
-                },
-                true,
-            );
-        }
-        let (offset, clamped) = self.resolve_column(line, position.column);
-        (Position { offset, ..position }, clamped)
+    fn resolve_checked(&self, raw: RawPosition) -> (Position, bool) {
+        let (offset, clamped) = match raw.line.checked_sub(1) {
+            None => (self.resolve_column(0, raw.column).0, true),
+            Some(line) if line >= self.starts.len() => (self.source.len(), true),
+            Some(line) => self.resolve_column(line, raw.column),
+        };
+        let position = Position {
+            line: raw.line,
+            column: raw.column,
+            offset,
+        };
+        (position, clamped)
+    }
+
+    /// Whether the position lies in the text and its offset agrees with its line and column.
+    fn contains(&self, position: Position) -> bool {
+        let raw = RawPosition {
+            line: position.line,
+            column: position.column,
+        };
+        self.resolve_checked(raw) == (position, false)
     }
 
     fn resolve_column(&self, line: usize, column: usize) -> (usize, bool) {
@@ -565,14 +666,14 @@ impl<'a> LineIndex<'a> {
         (offset, false)
     }
 
-    fn resolve(&self, position: Position) -> Position {
-        // Recompute UTF-8 byte offsets from (line, column) because Lean normalizes CRLF to LF in FileMap.
-        let (resolved, clamped) = self.resolve_checked(position);
+    fn resolve(&self, raw: RawPosition) -> Position {
+        // Compute UTF-8 byte offsets from (line, column) because Lean normalizes CRLF to LF in FileMap.
+        let (resolved, clamped) = self.resolve_checked(raw);
         if clamped {
             trace(|| {
                 format!(
                     "clamped out-of-bounds position {}:{} to offset {}",
-                    position.line, position.column, resolved.offset
+                    raw.line, raw.column, resolved.offset
                 )
             });
         }
@@ -598,31 +699,54 @@ pub struct Session {
     file_name: String,
 }
 
+/// What one elaboration says about a file.
+struct Analysis {
+    diagnostics: Vec<Diagnostic>,
+    /// The axioms behind the declarations of the file, or `None` when Lean cannot tell.
+    axioms: Option<Vec<String>>,
+}
+
 impl Session {
+    /// Prepares the elaboration of `file`, or of `source` when there is no file.
     pub fn new(
         file: Option<&Path>,
+        source: &str,
         project: Option<PathBuf>,
         options: serde_json::Map<String, serde_json::Value>,
+        execution: adapter::Execution,
     ) -> Result<Session, Failure> {
         let file_name = file.map_or("<input>".into(), |path| path.display().to_string());
         Ok(Session {
-            adapter: adapter::Adapter::new(file, project, options)?,
+            adapter: adapter::Adapter::new(file, source, project, options, execution)?,
             file_name,
         })
     }
 
     pub fn analyze(&self, source: &str, policy: &Policy) -> Result<Vec<Diagnostic>, Failure> {
+        Ok(self.elaborate(source, policy, false)?.diagnostics)
+    }
+
+    fn elaborate(
+        &self,
+        source: &str,
+        policy: &Policy,
+        collect_axioms: bool,
+    ) -> Result<Analysis, Failure> {
         let hygiene_rules: Vec<_> = HYGIENE_RULES
             .iter()
             .copied()
             .filter(|rule| policy.level(rule, Severity::Warning) != Level::Allow)
             .collect();
-        let output = self
-            .adapter
-            .run_with_hygiene(&self.file_name, source, &hygiene_rules)?;
-        let messages = decode_messages(&output, policy, &hygiene_rules)?;
+        let output = self.adapter.run_with_hygiene(
+            &self.file_name,
+            source,
+            &hygiene_rules,
+            collect_axioms,
+        )?;
+        let decoded = decode_messages(&output, policy, &hygiene_rules, collect_axioms)?;
         let lines = LineIndex::new(source);
-        let mut diagnostics: Vec<Diagnostic> = messages
+        let mut diagnostics: Vec<Diagnostic> = decoded
+            .messages
             .into_iter()
             .map(|message| {
                 let rule = match (message.kind, message.severity, message.fixes.is_empty()) {
@@ -673,8 +797,27 @@ impl Session {
                     b.message.as_str(),
                 ))
         });
-        Ok(diagnostics)
+        Ok(Analysis {
+            diagnostics,
+            axioms: decoded.axioms,
+        })
     }
+}
+
+/// Why `fix` rejected a change that it tried alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Rejection {
+    /// A diagnostic appears that the file did not have, or appears more often.
+    NewDiagnostic,
+    /// The file has no new diagnostic and as many as before.
+    NoProgress,
+    /// The declarations of the file depend on another axiom.
+    NewAxiom,
+    /// Lean cannot determine the axioms before or after the change.
+    UndeterminedAxioms,
+    /// The elaboration of the changed file ran longer than the timeout.
+    Timeout,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -684,7 +827,7 @@ pub struct Change {
     pub title: String,
     pub range: Range,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    pub reason: Option<Rejection>,
     #[serde(skip)]
     new_text: String,
 }
@@ -704,8 +847,11 @@ pub struct Fixed {
     pub applied: Vec<Change>,
     pub rejected: Vec<Change>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Whether the limit on rounds stopped the loop while fixes were left to try.
+    pub exhausted: bool,
 }
 
+/// The first suggestion of each selected diagnostic that is usable and not rejected yet.
 fn candidates(
     diagnostics: &[Diagnostic],
     source: &str,
@@ -716,46 +862,57 @@ fn candidates(
     let crlf = uses_crlf(source);
     let mut found: Vec<Change> = Vec::new();
     for diagnostic in diagnostics.iter().filter(|d| policy.fixes(d)) {
-        let Some(fix) = diagnostic.fixes.first() else {
-            continue;
-        };
-        let (resolved_start, start_clamped) = lines.resolve_checked(fix.range.start);
-        let (resolved_end, end_clamped) = lines.resolve_checked(fix.range.end);
-        if start_clamped
-            || end_clamped
-            || resolved_start.offset != fix.range.start.offset
-            || resolved_end.offset != fix.range.end.offset
-            || fix.range.start.offset > fix.range.end.offset
-        {
-            trace(|| format!("skipping fix {} with out-of-bounds range", fix.title));
-            continue;
-        }
-        let new_text = normalize_newlines(&fix.new_text, crlf);
-        let Some(existing) = source.get(fix.range.start.offset..fix.range.end.offset) else {
-            continue;
-        };
-        if existing == new_text {
-            trace(|| format!("skipping no-op fix {}", fix.title));
-            continue;
-        }
-        let change = Change {
-            rule: diagnostic.rule.clone(),
-            title: fix.title.clone(),
-            range: fix.range,
-            reason: None,
-            new_text,
-        };
-        let same = |other: &Change| other.edit() == change.edit();
-        if !rejected.iter().any(same) && !found.iter().any(same) {
-            found.push(change);
+        for fix in &diagnostic.fixes {
+            let Range { start, end } = fix.range;
+            if !lines.contains(start) || !lines.contains(end) || start.offset > end.offset {
+                trace(|| format!("skipping fix {} with out-of-bounds range", fix.title));
+                continue;
+            }
+            let new_text = normalize_newlines(&fix.new_text, crlf);
+            if source[start.offset..end.offset] == new_text {
+                trace(|| format!("skipping no-op fix {}", fix.title));
+                continue;
+            }
+            let change = Change {
+                rule: diagnostic.rule.clone(),
+                title: fix.title.clone(),
+                range: fix.range,
+                reason: None,
+                new_text,
+            };
+            let same = |other: &Change| other.edit() == change.edit();
+            if rejected.iter().any(same) {
+                continue;
+            }
+            if !found.iter().any(same) {
+                found.push(change);
+            }
+            break;
         }
     }
     found
 }
 
-fn accepted(before: &[Diagnostic], after: &[Diagnostic]) -> bool {
-    let keys = |diagnostics: &[Diagnostic]| diagnostics.iter().map(Diagnostic::key).collect();
-    verdict::model::accept(keys(before), keys(after))
+fn judge(before: &Analysis, after: &Analysis) -> Result<(), Rejection> {
+    let keys = |analysis: &Analysis| -> Vec<String> {
+        analysis.diagnostics.iter().map(Diagnostic::key).collect()
+    };
+    if !verdict::model::accept(keys(before), keys(after)) {
+        return Err(if verdict::model::no_new(keys(before), keys(after)) {
+            Rejection::NoProgress
+        } else {
+            Rejection::NewDiagnostic
+        });
+    }
+    let (Some(old), Some(new)) = (&before.axioms, &after.axioms) else {
+        return Err(Rejection::UndeterminedAxioms);
+    };
+    let added = verdict::model::new_axioms(old.clone(), new.clone());
+    if added.is_empty() {
+        return Ok(());
+    }
+    trace(|| format!("the change adds axioms: {}", added.join(", ")));
+    Err(Rejection::NewAxiom)
 }
 
 #[cfg(test)]
@@ -789,76 +946,84 @@ fn follow(rejected: &mut Vec<Change>, applied: &[&Change], source: &str) {
     });
 }
 
-const REJECTION: &str =
-    "the file gains a diagnostic or keeps as many as before when this fix is applied";
-
-pub fn fix(session: &Session, source: &str, policy: &Policy) -> Result<Fixed, Failure> {
-    fix_with(|text| session.analyze(text, policy), source, policy)
+/// Applies the selected fixes in at most `max_rounds` rounds and keeps each change that verifies.
+pub fn fix(
+    session: &Session,
+    source: &str,
+    policy: &Policy,
+    max_rounds: Option<usize>,
+) -> Result<Fixed, Failure> {
+    fix_with(
+        |text| session.elaborate(text, policy, true),
+        source,
+        policy,
+        max_rounds,
+    )
 }
 
 fn fix_with(
-    analyze: impl Fn(&str) -> Result<Vec<Diagnostic>, Failure>,
+    analyze: impl Fn(&str) -> Result<Analysis, Failure>,
     source: &str,
     policy: &Policy,
+    max_rounds: Option<usize>,
 ) -> Result<Fixed, Failure> {
     let mut current = source.to_owned();
-    let mut diagnostics = analyze(&current)?;
+    let mut analysis = analyze(&current)?;
     let mut applied: Vec<Change> = Vec::new();
     let mut rejected: Vec<Change> = Vec::new();
-    loop {
-        let pending = candidates(&diagnostics, &current, policy, &rejected);
-        if pending.is_empty() {
-            break;
-        }
+    let mut exhausted = false;
+    for round in 0.. {
+        let pending = candidates(&analysis.diagnostics, &current, policy, &rejected);
         let edits: Vec<Edit> = pending.iter().map(Change::edit).collect();
-        let (next, chosen) = apply(&current, &edits)?;
+        let (_, chosen) = apply(&current, &edits)?;
         if chosen.is_empty() {
             break;
         }
-        let chosen: Vec<&Change> = chosen.into_iter().map(|i| &pending[i]).collect();
-        let verify = |next: &str| -> Result<Option<Vec<Diagnostic>>, Failure> {
-            if next == current {
-                return Ok(None);
-            }
-            let after = analyze(next)?;
-            Ok(accepted(&diagnostics, &after).then_some(after))
-        };
-        if let Some(after) = verify(&next)? {
-            trace(|| format!("accepted {} fixes together", chosen.len()));
-            follow(&mut rejected, &chosen, &next);
-            applied.extend(chosen.into_iter().cloned());
-            current = next;
-            diagnostics = after;
-            continue;
+        if max_rounds.is_some_and(|max| round >= max) {
+            exhausted = true;
+            break;
         }
-        let retry_individually = chosen.len() > 1;
-        if retry_individually {
-            trace(|| format!("{} fixes fail together; trying each", chosen.len()));
-        }
-        for change in chosen {
-            if retry_individually {
-                let (next, _) = apply(&current, &[change.edit()])?;
-                if let Some(after) = verify(&next)? {
-                    trace(|| format!("accepted {}", change.title));
-                    follow(&mut rejected, &[change], &next);
-                    applied.push(change.clone());
+        // Halve a batch that fails until a part of it verifies or a single fix is rejected.
+        let mut groups: Vec<Vec<&Change>> = vec![chosen.into_iter().map(|i| &pending[i]).collect()];
+        while let Some(mut group) = groups.pop() {
+            let edits: Vec<Edit> = group.iter().map(|change| change.edit()).collect();
+            let (next, _) = apply(&current, &edits)?;
+            let verdict = match analyze(&next) {
+                Ok(after) => judge(&analysis, &after).map(|()| after),
+                Err(Failure::Timeout(_)) => Err(Rejection::Timeout),
+                Err(failure) => return Err(failure),
+            };
+            match verdict {
+                Ok(after) => {
+                    trace(|| format!("accepted {} fixes together", group.len()));
+                    follow(&mut rejected, &group, &next);
+                    applied.extend(group.into_iter().cloned());
                     current = next;
-                    diagnostics = after;
+                    analysis = after;
                     break;
                 }
+                Err(reason) if group.len() == 1 => {
+                    trace(|| format!("rejected {}", group[0].title));
+                    rejected.push(Change {
+                        reason: Some(reason),
+                        ..group[0].clone()
+                    });
+                }
+                Err(_) => {
+                    trace(|| format!("{} fixes fail together; trying each half", group.len()));
+                    let second = group.split_off(group.len() / 2);
+                    groups.push(second);
+                    groups.push(group);
+                }
             }
-            trace(|| format!("rejected {}", change.title));
-            rejected.push(Change {
-                reason: Some(REJECTION.into()),
-                ..change.clone()
-            });
         }
     }
     Ok(Fixed {
         source: current,
         applied,
         rejected,
-        diagnostics,
+        diagnostics: analysis.diagnostics,
+        exhausted,
     })
 }
 
@@ -892,37 +1057,249 @@ mod tests {
         }
     }
 
+    fn analysis(diagnostics: Vec<Diagnostic>, axioms: Option<&[&str]>) -> Analysis {
+        Analysis {
+            diagnostics,
+            axioms: axioms.map(|names| names.iter().map(|name| (*name).into()).collect()),
+        }
+    }
+
+    fn clean(diagnostics: Vec<Diagnostic>) -> Analysis {
+        analysis(diagnostics, Some(&[]))
+    }
+
+    /// A diagnostic of `rule` with one suggestion per replacement of the span on line 1.
+    fn suggestion(rule: &str, start: usize, stop: usize, new_texts: &[&str]) -> Diagnostic {
+        let Range { start, end } = change(start, stop, "").range;
+        let range = Range { start, end };
+        let text = format!("{}..{}", start.offset, end.offset);
+        Diagnostic {
+            rule: rule.into(),
+            level: Level::Warn,
+            severity: Severity::Warning,
+            range,
+            message: text.clone(),
+            text,
+            fixes: new_texts
+                .iter()
+                .map(|new_text| Fix {
+                    title: (*new_text).into(),
+                    range,
+                    new_text: (*new_text).into(),
+                })
+                .collect(),
+        }
+    }
+
+    const FIXED: &str = "linter.unusedSimpArgs";
+
+    #[test]
+    fn a_zero_width_edit_that_touches_another_waits_for_the_next_round() {
+        for (edits, text) in [
+            ([edit(1, 1, "x"), edit(1, 1, "y")], "axbc"),
+            ([edit(1, 1, "x"), edit(1, 2, "y")], "axbc"),
+            ([edit(0, 1, "x"), edit(1, 1, "y")], "xbc"),
+        ] {
+            let (result, applied) = apply("abc", &edits).unwrap();
+            assert_eq!((result.as_str(), applied), (text, vec![0]));
+        }
+        let (text, applied) = apply("abc", &[edit(0, 1, "x"), edit(1, 2, "y")]).unwrap();
+        assert_eq!((text.as_str(), applied), ("xyc", vec![0, 1]));
+        assert_eq!(apply("abc", &[edit(0, 0, "x")]).unwrap().0, "xabc");
+    }
+
+    #[test]
+    fn a_change_that_adds_or_hides_axioms_is_rejected() {
+        let policy = Policy::new(Vec::new(), None);
+        for (before, after, reason) in [
+            (Some(&["propext"][..]), Some(&[][..]), None),
+            (
+                Some(&["propext"]),
+                Some(&["propext", "sorryAx"]),
+                Some(Rejection::NewAxiom),
+            ),
+            (Some(&[]), None, Some(Rejection::UndeterminedAxioms)),
+            (None, Some(&[]), Some(Rejection::UndeterminedAxioms)),
+        ] {
+            let fixed = fix_with(
+                |text| {
+                    Ok(match text {
+                        "ab" => analysis(vec![suggestion(FIXED, 0, 1, &["x"])], before),
+                        _ => analysis(Vec::new(), after),
+                    })
+                },
+                "ab",
+                &policy,
+                None,
+            )
+            .unwrap();
+            assert_eq!(fixed.source, if reason.is_none() { "xb" } else { "ab" });
+            assert_eq!(fixed.rejected.first().and_then(|c| c.reason), reason);
+        }
+    }
+
+    #[test]
+    fn a_timeout_rejects_the_change_and_other_failures_stop() {
+        let policy = Policy::new(Vec::new(), None);
+        let run = |failure: fn() -> Failure| {
+            fix_with(
+                |text| match text {
+                    "ab" => Ok(clean(vec![suggestion(FIXED, 0, 1, &["x"])])),
+                    _ => Err(failure()),
+                },
+                "ab",
+                &policy,
+                None,
+            )
+        };
+        let fixed = run(|| Failure::Timeout("slow".into())).unwrap();
+        assert_eq!(fixed.rejected[0].reason, Some(Rejection::Timeout));
+        assert!(run(|| Failure::Internal("crash".into())).is_err());
+    }
+
+    #[test]
+    fn the_next_suggestion_is_tried_after_the_first_is_rejected() {
+        let policy = Policy::new(Vec::new(), Some(vec![TRY_THIS.into()]));
+        let first = suggestion(TRY_THIS, 0, 1, &["x", "a", "y"]);
+        let fixed = fix_with(
+            |text| {
+                Ok(clean(match text {
+                    "yb" => Vec::new(),
+                    _ => vec![first.clone()],
+                }))
+            },
+            "ab",
+            &policy,
+            None,
+        )
+        .unwrap();
+        assert_eq!(fixed.source, "yb");
+        assert_eq!(fixed.applied[0].title, "y");
+        assert!(fixed.rejected.is_empty());
+
+        let fixed = fix_with(|_| Ok(clean(vec![first.clone()])), "ab", &policy, None).unwrap();
+        let rejected: Vec<_> = fixed.rejected.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(rejected, ["x", "y"]);
+        assert_eq!(fixed.rejected[0].reason, Some(Rejection::NoProgress));
+    }
+
+    /// Eight one-byte fixes, of which the one at offset 5 adds a diagnostic.
+    fn fix_eight(max_rounds: Option<usize>) -> (Fixed, usize) {
+        let attempts = std::cell::Cell::new(0);
+        let fixed = fix_with(
+            |text| {
+                attempts.set(attempts.get() + 1);
+                let mut found: Vec<Diagnostic> = text
+                    .match_indices('a')
+                    .map(|(i, _)| suggestion(FIXED, i, i + 1, &["b"]))
+                    .collect();
+                if text.as_bytes()[5] == b'b' {
+                    found.push(suggestion("broken", 0, 0, &[]));
+                }
+                Ok(clean(found))
+            },
+            "aaaaaaaa",
+            &Policy::new(Vec::new(), None),
+            max_rounds,
+        )
+        .unwrap();
+        (fixed, attempts.get())
+    }
+
+    #[test]
+    fn a_failing_batch_is_halved() {
+        let (fixed, attempts) = fix_eight(None);
+        assert_eq!(fixed.source, "bbbbbabb");
+        assert_eq!(fixed.applied.len(), 7);
+        assert_eq!(fixed.rejected.len(), 1);
+        assert_eq!(fixed.rejected[0].reason, Some(Rejection::NewDiagnostic));
+        assert!(!fixed.exhausted);
+        assert_eq!(attempts, 9);
+    }
+
+    #[test]
+    fn the_round_limit_keeps_the_verified_changes() {
+        let (fixed, _) = fix_eight(Some(1));
+        assert_eq!(fixed.source, "bbbbaaaa");
+        assert!(fixed.exhausted);
+        let (fixed, _) = fix_eight(Some(100));
+        assert!(!fixed.exhausted);
+    }
+
+    #[test]
+    fn only_known_names_are_valid_in_the_own_namespaces() {
+        for name in [
+            "lean.tryThis",
+            "leankeel.customAxiom",
+            "lean.unknownIdentifier._namedError",
+            "Lean.Linter.deprecatedAttr",
+            "linter.fromSomeProject",
+        ] {
+            assert!(check_rule_name(name).is_ok(), "{name}");
+        }
+        for name in ["lean.trythis", "leankeel.customAxioms"] {
+            assert!(
+                matches!(check_rule_name(name), Err(Failure::Input(_))),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_without_an_effect_are_explained() {
+        let none: &[String] = &[];
+        let enabled = [(NON_STANDARD_AXIOM.to_owned(), Level::Warn)];
+        assert!(ineffective_settings(&enabled, &[TRY_THIS.into()], true).is_empty());
+        assert_eq!(ineffective_settings(&[], none, true).len(), 1);
+        let settings = [("lean.error".to_owned(), Level::Allow)];
+        let warnings = ineffective_settings(&settings, &["hasSorry".into()], false);
+        assert_eq!(warnings.len(), 2);
+    }
+
     #[test]
     fn missing_adapter_payload_is_not_a_clean_result() {
         let policy = Policy::new(Vec::new(), None);
         assert!(matches!(
-            decode_messages("{}", &policy, &[]),
+            decode_messages("{}", &policy, &[], false),
             Err(Failure::Internal(_))
         ));
         assert!(matches!(
-            decode_messages(r#"{"Messages":[]}"#, &policy, &[]),
+            decode_messages(r#"{"Messages":[]}"#, &policy, &[], false),
             Err(Failure::Internal(_))
         ));
         assert!(matches!(
-            decode_messages(r#"{"ProtocolVersion":2,"Messages":[]}"#, &policy, &[]),
+            decode_messages(
+                r#"{"ProtocolVersion":2,"Messages":[]}"#,
+                &policy,
+                &[],
+                false
+            ),
             Err(Failure::Internal(_))
         ));
         assert!(matches!(
-            decode_messages(r#"{"ProtocolVersion":1}"#, &policy, &[]),
+            decode_messages(r#"{"ProtocolVersion":1}"#, &policy, &[], false),
             Err(Failure::Internal(_))
         ));
         assert!(
-            decode_messages(r#"{"ProtocolVersion":1,"Messages":[]}"#, &policy, &[])
-                .unwrap()
-                .is_empty()
+            decode_messages(
+                r#"{"ProtocolVersion":1,"Messages":[]}"#,
+                &policy,
+                &[],
+                false
+            )
+            .unwrap()
+            .messages
+            .is_empty()
         );
         assert!(
             decode_messages(
                 "plugin noise\n{\"ProtocolVersion\":1,\"Messages\":[]}\n",
                 &policy,
                 &[],
+                false,
             )
             .unwrap()
+            .messages
             .is_empty()
         );
         assert!(matches!(
@@ -930,6 +1307,7 @@ mod tests {
                 r#"{"ProtocolVersion":1,"Error":"unknown option"}"#,
                 &policy,
                 &[],
+                false,
             ),
             Err(Failure::Input(error)) if error == "unknown option"
         ));
@@ -938,6 +1316,7 @@ mod tests {
                 r#"{"ProtocolVersion":1,"Messages":[]}"#,
                 &policy,
                 &[CUSTOM_AXIOM],
+                false,
             ),
             Err(Failure::Internal(_))
         ));
@@ -946,6 +1325,7 @@ mod tests {
                 r#"{"ProtocolVersion":1,"Messages":[],"HygieneRules":["leankeel.unsafeDecl"]}"#,
                 &policy,
                 &[CUSTOM_AXIOM],
+                false,
             ),
             Err(Failure::Internal(_))
         ));
@@ -954,8 +1334,10 @@ mod tests {
                 r#"{"ProtocolVersion":1,"Messages":[],"HygieneRules":["leankeel.customAxiom"]}"#,
                 &policy,
                 &[CUSTOM_AXIOM],
+                false,
             )
             .unwrap()
+            .messages
             .is_empty()
         );
     }
@@ -1107,14 +1489,15 @@ mod tests {
         let fixed = fix_with(
             |text| {
                 attempts.borrow_mut().push(text.to_owned());
-                Ok(match text {
+                Ok(clean(match text {
                     "aa bb" => vec![first.clone(), second.clone()],
                     "aaok" => vec![first.clone()],
                     _ => vec![error()],
-                })
+                }))
             },
             "aa bb",
             &policy,
+            None,
         )
         .unwrap();
         assert_eq!(attempts.into_inner(), ["aa bb", "badb", "aaok", "bad"]);
@@ -1193,25 +1576,13 @@ mod tests {
         assert_eq!(position_at(source, usize::MAX), None);
 
         let lines = LineIndex::new(source);
-        let (end_line2, clamped_end2) = lines.resolve_checked(Position {
-            line: 2,
-            column: 2,
-            offset: 0,
-        });
+        let (end_line2, clamped_end2) = lines.resolve_checked(RawPosition { line: 2, column: 2 });
         assert!(!clamped_end2);
         assert_eq!(end_line2.offset, 8);
-        let (over_col, clamped_col) = lines.resolve_checked(Position {
-            line: 2,
-            column: 3,
-            offset: 0,
-        });
+        let (over_col, clamped_col) = lines.resolve_checked(RawPosition { line: 2, column: 3 });
         assert!(clamped_col);
         assert_eq!(over_col.offset, 8);
-        let (_, clamped_line0) = lines.resolve_checked(Position {
-            line: 0,
-            column: 0,
-            offset: 0,
-        });
+        let (_, clamped_line0) = lines.resolve_checked(RawPosition { line: 0, column: 0 });
         assert!(clamped_line0);
 
         // follow drops a rejected change if its shifted span were non-boundary rather than panicking.
@@ -1314,14 +1685,15 @@ mod tests {
         let policy = Policy::new(Vec::new(), None);
         let fixed = fix_with(
             |text| {
-                Ok(match text {
+                Ok(clean(match text {
                     "aa bb" => vec![noop.clone(), real.clone()],
                     "aa cc" => vec![noop.clone()],
                     other => panic!("unexpected candidate text: {other}"),
-                })
+                }))
             },
             "aa bb",
             &policy,
+            None,
         )
         .unwrap();
         assert_eq!(fixed.source, "aa cc");

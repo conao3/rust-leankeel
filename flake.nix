@@ -51,6 +51,8 @@
                 ./build.rs
                 ./lean
                 ./lean-toolchain
+                ./native/Main.lean
+                ./native/lakefile.toml
                 ./src
                 ./tests
               ];
