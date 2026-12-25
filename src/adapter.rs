@@ -397,13 +397,23 @@ fn cache_dir() -> Option<PathBuf> {
         .or_else(|| absolute("HOME").map(|dir| dir.join(".cache/leankeel")))
 }
 
+/// The 64-bit FNV-1a hash of the parts, each followed by a 0xff byte, which UTF-8 text never
+/// contains. The key of a cached build doesn't depend on the Rust version that built leankeel.
+fn cache_key(parts: &[&str]) -> u64 {
+    parts
+        .iter()
+        .flat_map(|part| part.bytes().chain([0xff]))
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
 /// Builds the adapter with the project's toolchain and returns the cached executable.
 fn build_adapter(
     toolchain: &str,
     version: &str,
     timeout: Option<Duration>,
 ) -> Result<OsString, Failure> {
-    use std::hash::{Hash, Hasher};
     static BUILD: Mutex<()> = Mutex::new(());
     let _building = lock(&BUILD);
     let root = cache_dir().ok_or_else(|| {
@@ -411,9 +421,8 @@ fn build_adapter(
             "cannot cache an adapter: set LEANKEEL_CACHE_DIR to an absolute directory".into(),
         )
     })?;
-    let mut hasher = std::hash::DefaultHasher::new();
-    (ADAPTER_SOURCE, ADAPTER_LAKEFILE).hash(&mut hasher);
-    let target = root.join(format!("adapter-{version}-{:016x}", hasher.finish()));
+    let key = cache_key(&[ADAPTER_SOURCE, ADAPTER_LAKEFILE]);
+    let target = root.join(format!("adapter-{version}-{key:016x}"));
     let program = Path::new(".lake/build/bin").join(ADAPTER_NAME);
     if target.join(&program).is_file() {
         return Ok(target.join(program).into_os_string());
@@ -736,6 +745,13 @@ mod tests {
         assert!(version_matches("4.37.0-nightly-2026-12-01", nightly));
         assert!(!version_matches("4.37.0-nightly-2026-12-02", nightly));
         assert!(!version_matches("4.35.0", "4.35.1"));
+    }
+
+    #[test]
+    fn cache_keys_are_stable_and_separate_the_parts() {
+        assert_eq!(cache_key(&[]), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(cache_key(&["foo", "bar"]), 0x3fff_2c2d_7595_e046);
+        assert_ne!(cache_key(&["foo", "bar"]), cache_key(&["foob", "ar"]));
     }
 
     #[test]

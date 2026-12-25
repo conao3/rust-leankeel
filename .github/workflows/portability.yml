@@ -10,7 +10,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            elan-target: x86_64-unknown-linux-gnu
+            elan-sha256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+          - os: macos-latest
+            elan-target: aarch64-apple-darwin
+            elan-sha256: 168e74a381e01c4d6d322f04dc72ab08fec416cbfb3aaa7805f209231f61acf6
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -18,9 +24,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install Lean with elan
+        env:
+          ELAN_VERSION: v4.5.0
+          ELAN_TARGET: ${{ matrix.elan-target }}
+          ELAN_SHA256: ${{ matrix.elan-sha256 }}
         run: |
-          curl -sSfL https://elan.lean-lang.org/elan-init.sh -o "$RUNNER_TEMP/elan-init.sh"
-          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain "$(cat lean-toolchain)"
+          archive="$RUNNER_TEMP/elan.tar.gz"
+          curl -sSfL "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-$ELAN_TARGET.tar.gz" -o "$archive"
+          echo "$ELAN_SHA256  $archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/elan-init" -y --default-toolchain "$(cat lean-toolchain)"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - run: make -C native build
       - run: cargo test --locked

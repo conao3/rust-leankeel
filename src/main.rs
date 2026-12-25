@@ -367,10 +367,9 @@ fn process(
         let ((config, options), project) = cache.resolve(opts, start)?;
         let settings: Vec<_> = config.rules.into_iter().collect();
         let fix_rules = fix.and_then(|fix| fix.rules.clone()).or(config.fix.rules);
-        let applied_rules = fix_rules.as_deref().filter(|_| fix.is_some());
         for warning in leankeel::ineffective_settings(
             &settings,
-            applied_rules.unwrap_or_default(),
+            fix_rules.as_deref().unwrap_or_default(),
             config.axioms.allow.is_some(),
         ) {
             cache.warn(warning);

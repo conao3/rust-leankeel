@@ -755,6 +755,29 @@ fn rules_are_listed() {
 }
 
 #[test]
+fn check_and_fix_warn_about_a_configured_rule_without_a_fix() {
+    let dir = workspace("fix-rules-warning");
+    std::fs::write(dir.join("leankeel.toml"), "[fix]\nrules = [\"hasSorry\"]\n").unwrap();
+    for command in ["check-source", "fix-source"] {
+        let run = leankeel_in(
+            &dir,
+            &["source", command, "--source", "def one : Nat := 1\n"],
+            "",
+        );
+        assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+        assert_eq!(
+            run.stderr
+                .matches("selecting hasSorry has no effect: it has no fix")
+                .count(),
+            1,
+            "{command}: {}",
+            run.stderr
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_unknown_lean_option_is_an_input_error() {
     let dir = workspace("option");
     std::fs::write(
