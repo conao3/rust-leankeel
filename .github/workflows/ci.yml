@@ -11,8 +11,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.1
-      - run: nix develop --command make check
+      - uses: nix-community/cache-nix-action@v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', 'Cargo.lock', 'native/**') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'Cargo.toml') }}
+      # The package builds the adapter and runs cargo test in its check phase.
       - run: nix build
+      - run: nix develop --command make check-source LEANKEEL=./result/bin/leankeel
 
   audit:
     runs-on: ubuntu-latest
@@ -36,5 +48,11 @@ jobs:
           echo "run=true" >> "$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@v32.1.1
         if: steps.filter.outputs.run == 'true'
+      - uses: nix-community/cache-nix-action@v7.0.2
+        if: steps.filter.outputs.run == 'true'
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', 'Cargo.lock', 'native/**') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+          save: false
       - run: nix develop --command make audit
         if: steps.filter.outputs.run == 'true'

@@ -5,15 +5,19 @@ build:
 
 .PHONY: check
 check: build
+	LEANKEEL_ADAPTER="$$(pwd)/native/.lake/build/bin/leankeel-adapter" \
+		$(MAKE) check-source LEANKEEL="$${CARGO_TARGET_DIR:-target}/debug/leankeel"
+	LEANKEEL_ADAPTER="$$(pwd)/native/.lake/build/bin/leankeel-adapter" cargo test
+
+.PHONY: check-source
+check-source:
 	nix fmt -- --ci
 	cargo clippy --all-targets -- -D warnings
 	lake -d lean build --wfail
-	LEANKEEL_ADAPTER="$$(pwd)/native/.lake/build/bin/leankeel-adapter" \
-		"$${CARGO_TARGET_DIR:-target}/debug/leankeel" --output text source check-source \
+	"$(LEANKEEL)" --output text source check-source \
 		--config lean/leankeel.toml --paths lean
 	git diff --exit-code -- .leanfran lean
 	test -z "$$(git ls-files --others --exclude-standard -- .leanfran lean)"
-	LEANKEEL_ADAPTER="$$(pwd)/native/.lake/build/bin/leankeel-adapter" cargo test
 
 .PHONY: audit
 audit:
