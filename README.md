@@ -436,7 +436,7 @@ own commands.
 
 `scripts/mathlib/` measures how many of the fixes that Lean suggests across Mathlib leankeel
 applies. It pins Mathlib v4.35.0 (`56a005855ea17e0b0958f73ec801ae140b0a1679`), whose toolchain
-is Lean 4.35.0 like `native/lean-toolchain`, fetches the upstream build cache with `lake exe cache get` instead of building
+is Lean 4.35.0, builds the adapter with that toolchain, fetches the upstream build cache with `lake exe cache get` instead of building
 Mathlib, and runs `leankeel source fix-source` without `--write` on every `Mathlib/**/*.lean`
 file with the default fix rules and `lean.tryThis`, under the options Mathlib builds with.
 

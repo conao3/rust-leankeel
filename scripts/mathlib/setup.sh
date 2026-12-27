@@ -16,12 +16,12 @@ if [ ! -d "$work/mathlib4/.git" ]; then
 fi
 git -C "$work/mathlib4" fetch -q --depth 1 origin "$MATHLIB_COMMIT"
 git -C "$work/mathlib4" checkout -q --detach "$MATHLIB_COMMIT"
-test "$(cat "$work/mathlib4/lean-toolchain")" = "$(cat "$root/native/lean-toolchain")"
 (cd "$work/mathlib4" && lake exe cache get)
 
 rm -rf "$work/adapter"
 mkdir -p "$work/adapter"
-cp "$root"/native/{Main.lean,lakefile.toml,lake-manifest.json,lean-toolchain} "$work/adapter/"
+cp "$root"/native/{Main.lean,lakefile.toml,lake-manifest.json} "$work/adapter/"
+cp "$work/mathlib4/lean-toolchain" "$work/adapter/"
 (cd "$work/adapter" && lake build)
 
-(cd "$root" && LEANFRAN_OFFLINE=1 cargo build --release)
+(cd "$root" && cargo build --release)
