@@ -416,6 +416,46 @@ theorem quotient :
 }
 
 #[test]
+fn proof_hygiene_skips_only_the_generated_constructor_index() {
+    let dir = workspace("proof-hygiene-ctor-idx");
+    std::fs::write(dir.join("leankeel.toml"), hygiene_settings("deny")).unwrap();
+    let source = r#"
+inductive Choice where
+  | left (n : Nat)
+  | right
+private inductive Hidden where
+  | left
+  | right
+"#;
+    let run = leankeel_in(&dir, &["source", "check-source", "--source", source], "");
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert_eq!(run.json()["Diagnostics"], serde_json::json!([]));
+
+    let source = r#"
+set_option genCtorIdx false in
+inductive Choice where
+  | left (n : Nat)
+  | right
+def Choice.ctorIdx._impl : Choice → Nat := fun _ => 7
+@[implemented_by Choice.ctorIdx._impl] def Choice.ctorIdx : Choice → Nat
+  | .left _ => 0
+  | .right => 1
+"#;
+    let run = leankeel_in(&dir, &["source", "check-source", "--source", source], "");
+    assert_eq!(run.code, 254, "{}\n{}", run.stdout, run.stderr);
+    let report = run.json();
+    assert_eq!(rules(&report), ["leankeel.implementedBy"]);
+    assert!(
+        report["Diagnostics"][0]["Message"]
+            .as_str()
+            .unwrap()
+            .contains("Choice.ctorIdx"),
+        "{report}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_axiom_allow_list_permits_only_named_axioms() {
     let dir = workspace("proof-hygiene-config");
     let config = "[rules]\n\"leankeel.nonStandardAxiom\" = \"deny\"\n[axioms]\n";
@@ -1135,7 +1175,7 @@ fn protocol_version_and_hygiene_rules_are_verified() {
     let inspect_parent = write_fake_adapter(
         &dir,
         "inspect-parent.sh",
-        "if [ \"$1\" = --lean-version ]; then echo 4.35.0; exit; fi\nread -r _request\nparent=$(basename \"$(ps -o comm= -p $PPID 2>/dev/null | tr -d '[:space:]')\")\nprintf '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[{\"Kind\":\"test.env\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"End\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"Message\":\"parent=%s lean_path=%s\",\"Text\":\"parent=%s\",\"Fixes\":[]},{\"Kind\":\"test.env\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"End\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"Message\":\"alpha\",\"Text\":\"alpha\",\"Fixes\":[]}]}' \"$parent\" \"${LEAN_PATH:+set}\" \"$parent\"",
+        "if [ \"$1\" = --lean-version ]; then echo 4.37.1; exit; fi\nread -r _request\nparent=$(basename \"$(ps -o comm= -p $PPID 2>/dev/null | tr -d '[:space:]')\")\nprintf '{\"ProtocolVersion\":1,\"Axioms\":[],\"Messages\":[{\"Kind\":\"test.env\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"End\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"Message\":\"parent=%s lean_path=%s\",\"Text\":\"parent=%s\",\"Fixes\":[]},{\"Kind\":\"test.env\",\"Severity\":\"warning\",\"Start\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"End\":{\"Line\":1,\"Column\":0,\"Offset\":0},\"Message\":\"alpha\",\"Text\":\"alpha\",\"Fixes\":[]}]}' \"$parent\" \"${LEAN_PATH:+set}\" \"$parent\"",
     );
     let run = leankeel_with_adapter(
         &project_dir,

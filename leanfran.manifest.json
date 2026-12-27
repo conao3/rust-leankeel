@@ -1,0 +1,32 @@
+{
+  "format": "leanfran-manifest",
+  "version": 1,
+  "languages": {
+    "rust": {
+      "compiler": "8/4.37.1",
+      "require": [],
+      "inputs": "",
+      "blocks": [
+        {
+          "name": "leankeel::plan::model",
+          "source": "src/plan.rs",
+          "hash": "28a4fac64c12d043075a80f01709112b42b6ef68ed49a94ad7bac633f5e95222",
+          "files": [".leanfran/rust/cache/28a4fac64c12d043075a80f01709112b42b6ef68ed49a94ad7bac633f5e95222.rs"]
+        },
+        {
+          "name": "leankeel::policy::model",
+          "source": "src/policy.rs",
+          "hash": "200ecc9ed8cc0ba06d4696fcf211801a2d29919663eb537fd85e3f5c2e939dad",
+          "files": [".leanfran/rust/cache/200ecc9ed8cc0ba06d4696fcf211801a2d29919663eb537fd85e3f5c2e939dad.rs"]
+        },
+        {
+          "name": "leankeel::verdict::model",
+          "source": "src/verdict.rs",
+          "hash": "1503619471aee9b92e638fcb5d42dcd64a5b3d07d7d87a9105bb1591a06f4619",
+          "files": [".leanfran/rust/cache/1503619471aee9b92e638fcb5d42dcd64a5b3d07d7d87a9105bb1591a06f4619.rs"]
+        }
+      ],
+      "files": []
+    }
+  }
+}

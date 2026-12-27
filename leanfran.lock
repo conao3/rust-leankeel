@@ -1,0 +1,33 @@
+{
+  "format": "leanfran-lock",
+  "version": 2,
+  "languages": {
+    "rust": {
+      "inputs": {
+        "compiler": "8/4.37.1",
+        "library": "945acb6a73f8b09b303abe1c06ed73bffd4a013928a60f751c8b6b18cf6c8b71",
+        "host": "",
+        "proofs": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "blocks": [
+        {
+          "name": "leankeel::plan::model",
+          "source": "src/plan.rs",
+          "hash": "b105a38ebeaf6f5ff0d6acad8168372489ac6c626980a5d113630e4eae5904f2"
+        },
+        {
+          "name": "leankeel::policy::model",
+          "source": "src/policy.rs",
+          "hash": "4bcee8b744506c5a8d09e04811b4d7332637ac56b3b4d330429d5e947eedb53e"
+        },
+        {
+          "name": "leankeel::verdict::model",
+          "source": "src/verdict.rs",
+          "hash": "ac1dfdbe7045ec534eb97b9b1f04b979b71abfa3e9b6301ffb45b45736a044a2"
+        }
+      ],
+      "theorems": [],
+      "functions": []
+    }
+  }
+}

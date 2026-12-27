@@ -246,6 +246,14 @@ partial def collectAxiomsMemo (env : Environment) (cache : IO.Ref (NameMap (Arra
   let _ ← (visit root).run' {}
   return ((← cache.get).find? root).getD #[]
 
+/-- Whether `impl` is the implementation that Lean generates for the `ctorIdx` of an inductive type.
+A declaration in the source has a range, and a generated one has none. -/
+def isGeneratedCtorIdxImpl (env : Environment) (name impl : Name) : CoreM Bool := do
+  let .str parent "ctorIdx" := name | return false
+  let some (.inductInfo _) := env.find? parent | return false
+  return impl == .str name "_impl" && (← findDeclarationRanges? name).isNone &&
+    (← findDeclarationRanges? impl).isNone
+
 def hygiene (map : FileMap) (rules : Array String) : CoreM (Array Json × Array Json) := do
   let env ← getEnv
   let mut decls : Array (String × Name × Name × ConstantInfo) := #[]
@@ -269,8 +277,11 @@ def hygiene (map : FileMap) (rules : Array String) : CoreM (Array Json × Array 
     let customAxiom := isAxiom && rules.contains "leankeel.customAxiom"
     let unsafeDecl := info.isUnsafe && rules.contains "leankeel.unsafeDecl"
     let externDecl := isExtern env name && rules.contains "leankeel.externDecl"
-    let implementedBy := if rules.contains "leankeel.implementedBy" then
+    let mut implementedBy := if rules.contains "leankeel.implementedBy" then
       Lean.Compiler.getImplementedBy? env name else none
+    if let some impl := implementedBy then
+      if ← isGeneratedCtorIdxImpl env name impl then
+        implementedBy := none
     let (axioms, failure) ← if !isAxiom && rules.contains "leankeel.nonStandardAxiom" then
       let saved ← axiomCache.get
       tryCatchRuntimeEx (return (← collectAxiomsMemo env axiomCache name, none)) fun error => do

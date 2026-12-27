@@ -19,8 +19,6 @@ jobs:
             elan-sha256: 168e74a381e01c4d6d322f04dc72ab08fec416cbfb3aaa7805f209231f61acf6
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      LEANFRAN_OFFLINE: "1"
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install Lean with elan

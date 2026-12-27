@@ -63,7 +63,6 @@
               pkgs.lean4
               pkgs.procps
             ];
-            LEANFRAN_OFFLINE = "1";
             LEANKEEL_ADAPTER = "${adapter}/bin/leankeel-adapter";
             postInstall = ''
               wrapProgram $out/bin/leankeel \
@@ -88,6 +87,7 @@
               pkgs.gnumake
               pkgs.jq
               inputs.leanfran.packages.${system}.leanfran
+              inputs.leanfran.packages.${system}.cargo-leanfran
             ];
             LEANFRAN_CLI = "${inputs.leanfran.packages.${system}.leanfran}/bin/leanfran";
             LEAN_SYSROOT = "${pkgs.lean4}";

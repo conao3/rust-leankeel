@@ -10,7 +10,7 @@ environment for custom axioms, axiom dependencies, unsafe declarations, and the 
 
 ## Lean and Rust
 
-`native/Main.lean` is the adapter, a native Lean 4.35.0 program. It answers one JSON request
+`native/Main.lean` is the adapter, a native Lean 4.37.1 program. It answers one JSON request
 (`ProtocolVersion`, `FileName`, `Source`, `Options`, `Setup`, `HygieneRules`, `CollectAxioms`) per
 line of standard input until the input ends. For each it runs the frontend with `Elab.async`
 enabled while isolating elaborator standard output, and prints one JSON object on its own line with
@@ -24,7 +24,8 @@ per process; Rust then sends the request to a fresh process. `--lean-version` pr
 `Lean.versionString`.
 
 Proof-hygiene analysis uses local constants from the final environment, including private user
-declarations, and skips compiler-generated details. The adapter returns `AxiomDependencies` for the
+declarations, and skips compiler-generated details, including the implementation that Lean attaches to
+the `ctorIdx` of an inductive type. The adapter returns `AxiomDependencies` for the
 enabled `leankeel.nonStandardAxiom` rule, and a message of that rule for a declaration whose
 dependencies it cannot determine. Rust applies the generated policy with `[axioms] allow`, which
 replaces the default list of `propext`, `Classical.choice`, and `Quot.sound`. With `CollectAxioms`,
@@ -140,8 +141,10 @@ Rust owns the command line, configuration, file and process I/O, `lake setup-fil
 `lake env`. `src/lib.rs` calls the generated functions on the real path; do not reimplement
 their logic in Rust.
 
-Commit `lean/` and `.leanfran/cache/` together with the source of a `lean!` block. `make check`
-fails when they differ from what the build generates.
+After changing a `lean!` block, run `nix develop --command make generate`. It runs
+`leanfran --lang rust check` and copies the Lean modules of its workspace to `lean/`. Commit `lean/`,
+`.leanfran/rust/cache/`, `leanfran.manifest.json` and `leanfran.lock` together with the source.
+`make check` fails when they differ from what leanfran generates.
 
 ## CLI and verification conventions
 
