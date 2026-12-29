@@ -488,10 +488,12 @@ fn match_toolchain(
             project.join("lean-toolchain").display()
         ))
     };
-    let lean = project_lean(project, timeout).map_err(|e| mismatch(e.message()))?;
+    const ADVICE: &str = "Install the matching toolchain with elan, or set LEANKEEL_ADAPTER to an adapter built with it";
+    let lean = project_lean(project, timeout)
+        .map_err(|e| mismatch(&format!("{}. {ADVICE}", e.message().trim_end_matches('.'))))?;
     if !version_matches(&lean, wanted) {
         return Err(mismatch(&format!(
-            "`lean` in the project is {lean}, so leankeel cannot build a matching adapter. Install the toolchain with elan, or set LEANKEEL_ADAPTER to an adapter built with it"
+            "`lean` in the project is {lean}, so leankeel cannot build a matching adapter. {ADVICE}"
         )));
     }
     build_adapter(&toolchain, &lean, timeout).map_err(|e| match e {
