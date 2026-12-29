@@ -17,11 +17,27 @@ impl Run {
     }
 }
 
+/// Runs the leankeel binary with HOME redirected to a temporary directory so tests do not
+/// touch the user's cache. When Lean is managed by elan, keep its toolchain directory visible
+/// through ELAN_HOME because elan otherwise resolves it relative to the overridden HOME.
+fn leankeel_command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_leankeel"));
+    command.env("HOME", std::env::temp_dir());
+    if std::env::var_os("ELAN_HOME").is_none()
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        let elan_home = PathBuf::from(home).join(".elan");
+        if elan_home.is_dir() {
+            command.env("ELAN_HOME", elan_home);
+        }
+    }
+    command
+}
+
 fn leankeel_in(dir: &Path, args: &[&str], stdin: &str) -> Run {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+    let mut child = leankeel_command()
         .args(args)
         .current_dir(dir)
-        .env("HOME", std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1027,7 +1043,7 @@ fn crlf_source_is_fixed_at_the_right_offsets() {
 
 #[test]
 fn paths_report_an_internal_failure_with_255() {
-    let output = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+    let output = leankeel_command()
         .args([
             "source",
             "check-source",
@@ -1035,7 +1051,6 @@ fn paths_report_an_internal_failure_with_255() {
             "tests/fixtures/missing.lean",
             "tests/fixtures/Sample.lean",
         ])
-        .env("HOME", std::env::temp_dir())
         .env("LEANKEEL_ADAPTER", "/nonexistent/leankeel-adapter")
         .output()
         .unwrap();
@@ -1063,10 +1078,9 @@ fn write_fake_adapter(dir: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 fn leankeel_with_adapter(dir: &Path, adapter: &Path, args: &[&str]) -> Run {
-    let output = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+    let output = leankeel_command()
         .args(args)
         .current_dir(dir)
-        .env("HOME", std::env::temp_dir())
         .env("LEANKEEL_ADAPTER", adapter)
         .output()
         .unwrap();
@@ -1418,10 +1432,9 @@ fn invalid_project_dir_exits_254_and_missing_adapter_explains_setup() {
     );
 
     // Unset LEANKEEL_ADAPTER exits 255 and tells the user how to build/configure it.
-    let output = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+    let output = leankeel_command()
         .args(["source", "check-source", "--source", "def a : Nat := 1\n"])
         .current_dir(&dir)
-        .env("HOME", std::env::temp_dir())
         .env_remove("LEANKEEL_ADAPTER")
         .output()
         .unwrap();
@@ -1486,7 +1499,7 @@ fn flag_overrides_conflicts_and_broken_pipe_follow_cli_contract() {
         &["--output", "table", "rule", "list-rules"][..],
         &["--output", "json", "rule", "list-rules"][..],
     ] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+        let mut child = leankeel_command()
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1592,7 +1605,7 @@ fn flag_overrides_conflicts_and_broken_pipe_follow_cli_contract() {
     assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
 
     // Also check BrokenPipe on `fix-source --output text` (raw write_stdout path).
-    let mut child = Command::new(env!("CARGO_BIN_EXE_leankeel"))
+    let mut child = leankeel_command()
         .args([
             "--output",
             "text",
@@ -1602,7 +1615,6 @@ fn flag_overrides_conflicts_and_broken_pipe_follow_cli_contract() {
             UNUSED_VARIABLE,
         ])
         .current_dir(&dir)
-        .env("HOME", std::env::temp_dir())
         .env("LEANKEEL_ADAPTER", &quick_adapter)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1993,12 +2005,8 @@ fn fake_adapter_failures_and_cli_output_and_traversal_edges() {
 
 /// Runs leankeel with extra variables; `None` removes one.
 fn leankeel_env(dir: &Path, vars: &[(&str, Option<&str>)], args: &[&str]) -> Run {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_leankeel"));
-    command
-        .args(args)
-        .current_dir(dir)
-        .env("HOME", std::env::temp_dir())
-        .stdin(Stdio::null());
+    let mut command = leankeel_command();
+    command.args(args).current_dir(dir).stdin(Stdio::null());
     for (name, value) in vars {
         match value {
             Some(value) => command.env(name, value),
